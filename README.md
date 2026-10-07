@@ -1,0 +1,319 @@
+# 想法探究系统 (ZIAN Ideas)
+
+一个**零依赖**的本地系统：你写下技术想法，agent 每天联网检索论文/仓库/博客、真正读进去、写代码跑实验验证，
+然后把「探究路径、真实测试结果、失败原因」全部摊在前端给你看。你觉得解决了就打勾，agent 不再碰它。
+
+```
+┌──────────────┐   每日触发    ┌──────────────────────────────────────────────┐
+│  Workbuddy   │ ───────────▶ │  一个想法 = 一个 CodeBuddy 会话               │
+│  定时任务     │  POST /api/  │  检索 → 精读 → 分析代码 → 写实验 → 运行        │
+└──────────────┘   jobs/run   └───────────────┬──────────────────────────────┘
+                                              │ 结论回写 + SSE 推送
+┌──────────────┐                             ▼
+│   前端看板    │ ◀────── SQLite (data/zian.db) ──────────────────────
+│  想法/路径/   │
+│  失败/来源    │
+└──────────────┘
+```
+
+> **探究引擎**：本系统**不直连任何大模型 API**（原先的 DeepSeek 直连实现已按要求删除）。
+> 探究由 **CodeBuddy CLI**（Workbuddy 客户端的 agent 运行时）驱动，
+> 一个想法固定对应一个会话 `zian-idea-<id>`，后续轮次用 `--resume` 续接同一会话。
+> 会话内容可在本系统的**「会话」页**完整回放（思考 → 工具调用 → 结果 → 结论）。
+
+## 快速开始
+
+```bash
+cd D:\ZIAN-Ideas
+node scripts/seed.js      # 可选：写入几个初始想法
+node src/server.js        # 启动
+```
+
+然后打开 **http://127.0.0.1:8787**。
+
+只要 Node.js ≥ 22.5（本机 v24），**不需要 npm install** —— 存储用内置 `node:sqlite`，HTTP 用内置 `node:http`。
+
+探究引擎需要一个**已登录**的 CodeBuddy CLI。若未登录，前端会直接显示「探究引擎不可用」并说明原因，
+点「立即运行探究」会被服务端以 `HTTP 503` 拒绝（而不是静默无反应）。
+
+## 开机自启（已配置）
+
+已注册为**登录时自动启动**，隐藏窗口，无需管理员权限：
+
+```
+HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+  ZIAN Ideas Server = wscript.exe "D:\ZIAN-Ideas\bin\start-hidden.vbs"
+```
+
+日常运维：
+
+```cmd
+bin\start.cmd                 :: 手动启动（幂等，重复执行不会起重复实例）
+bin\stop.cmd                  :: 停止
+type data\logs\server.log     :: 服务日志（启动横幅、报错）
+type data\logs\launcher.log   :: 启动器日志（started / skipped）
+```
+
+取消自启：
+
+```powershell
+Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'ZIAN Ideas Server'
+```
+
+> 只在**登录时**触发一次，进程崩溃不会自动拉起。需要崩溃自愈请用 `nssm`
+> 注册为 Windows 服务（需管理员权限）。细节见[技术文档 §9.4](docs/技术文档.md)。
+
+## 它每天做什么
+
+对每个未解决的想法，跑一轮「探究」，并在过程中留下完整痕迹。
+这一轮是在**该想法专属的 CodeBuddy 会话**里进行的（会话 ID `zian-idea-<id>`）：
+
+| 阶段 | 做的事 | 你会看到 |
+|---|---|---|
+| 建会话 | 首次为 `zian-idea-<id>` 新建会话；之后每轮 `--resume` 续接同一会话 | 会话 ID + 是新建还是续接 |
+| 注入历史 | 把前几轮的假设/方法/结论、以及未解决原因写进 prompt | 会话能接着上次继续，不重复走死路 |
+| 检索 | 并行查 Bing / 360 / 知乎 / B站 / arXiv / GitHub / HN / RSS | 每条来源（含相关度、来源站） |
+| 精读 | 真正抓正文：arXiv 拿全文、GitHub 拉文件树+核心源码 | 「已精读」标记 + 正文快照 |
+| 验证 | 写代码并真实运行，拿到 stdout/退出码 | 真实运行输出（PASS/FAIL） |
+| 回写结论 | 解析会话输出的结论 JSON，写入轮次/失败记录 | 结论 / 置信度 / 失败路径 |
+
+**关键设计：结论必须结构化** —— 大会话结束时要求输出一段约定格式的 JSON
+（`status` / `hypothesis` / `approach` / `conclusion` / `failure` …），
+系统据此回写数据库。若会话没给出结论，系统保留原始输出并标记为 `error`，
+同时把完整输出落到 `data/logs/engine.log` 便于排查。
+
+**关键设计：未解决必须带原因** —— `status` 不是 `solved` 时，系统会确保
+`failures` 表里有一条记录（原因、根因、阻塞点、下一步）。所以「未解决」不会是一句空话。
+
+## 前端能看到什么
+
+- **看板** — 待探究/探究中/未解决/已解决统计，最近执行、未解决原因汇总
+- **想法** — 列表 + 详情；可直接编辑、打勾标记已解决（打勾后不再探究）、删除
+- **会话** — **CodeBuddy 会话查看器**：一个想法一个会话，完整回放
+  用户输入 → 思考 → 工具调用 → 工具结果 → 回答；整段回放可折叠，
+  **结论用 Markdown 渲染**（标题/列表/代码块/链接/表格都在），并附一张结构化「结论卡」
+- **探究轮次** — 每轮可展开看**完整步骤回放**：会话 ID、新建/续接、引擎输出、实验输出；
+  轮次头还带两个入口：**⌕ N 个来源** 与 **❐ 查看所有产物 (N)**，点开在右侧抽屉里看来源原文与文件内容
+  （来源与产物都按轮次从会话记录里实时抽出，见下）
+- **实验与运行结果** — 真实跑过的代码文件 + stdout/退出码/耗时
+- **失败路径** — 聚合所有「未解决」记录：原因、根因、阻塞点、下一步建议
+- **检索来源** — 命中的全部材料，「已精读」表示真的抓了正文
+- **设置** — 检索源开关、探究参数、**会话参数（模型/推理强度/权限模式等）**、引擎状态
+
+## 会话参数（模型选择等）
+
+在「设置 → 会话参数」里可选，保存后**下次探究生效**：
+
+| 参数 | 对应 CLI | 可选值 |
+|---|---|---|
+| 模型 | `--model` | 18 个，含 `hy4-preview`（默认）、`deepseek-v4-pro`、`glm-5.3`、`kimi-k2.7`、`minimax-m3` 等 |
+| 推理强度 | `--effort` | `minimal` / `low` / `medium` / `high` / `xhigh` / `max` |
+| 权限模式 | `--permission-mode` | `bypassPermissions`（探究需要）/ `acceptEdits` / `default` / `plan` / … |
+| 上下文压缩 | `--autocompact` | 留空（默认）或 `auto` / `200k` / `1m` |
+| 主 agent | `--agent` | 留空 = 用 CodeBuddy 默认 |
+| 兜底模型 | `--fallback-model` | 主模型过载时切换 |
+| 探究时限 | — | 秒；`0` = 不限制 |
+
+**只影响本系统发起的会话，不会修改你的全局 CodeBuddy 配置。**
+
+实测验证：设 `model=deepseek-v4-pro` + `effort=high` 后跑一轮真实会话，
+transcript 里记录的模型就是 `deepseek-v4-pro`。
+
+## 关于会话与 Workbuddy 客户端
+
+探究确实是通过 CodeBuddy 跑的，会话记录也真实落盘在
+`~/.codebuddy/projects/<项目>/zian-idea-<id>.jsonl`。
+
+但**这些 CLI 会话不会出现在 Workbuddy 桌面客户端的会话列表里**
+（实测：GUI 只登记它自己创建的会话，`~/.codebuddy/history.jsonl` 里没有 CLI 会话）。
+所以本系统自己做了会话查看器 —— 「会话」页就是它们的查看入口，
+效果等同于「在一个会话窗口里看到该探究的全部内容」。
+
+## 会话相关接口
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/api/sessions` | 列出本项目全部会话（含所属想法） |
+| GET | `/api/sessions/by-idea?idea_id=1` | 取某想法的会话（不存在时给出说明） |
+| GET | `/api/sessions/zian-idea-1` | 解析后的会话视图（含统计与完整条目） |
+| GET | `/api/sessions/zian-idea-1/raw` | 原始 JSONL（排查用） |
+
+## 每轮的来源与产物从哪来
+
+数据库里**没有**新引擎的检索记录（`sources` 表是上一代内置检索管线的遗留，当前编排不再写入）。
+检索与写文件都由 CodeBuddy 会话自己完成，过程只落在会话记录里，所以「这一轮看了哪些来源、
+产出了哪些文件」是按**轮次时间窗**从 transcript 里实时抽出来的，**只读、不改库**：
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/api/ideas/:id/evidence` | 该想法全部轮次的来源与产物 |
+| GET | `/api/attempts/:id/evidence` | 单轮的证据 |
+| GET | `/api/attempts/:id/file?root=data&path=...` | 产物内容预览（只允许 `data` 与实验目录两个根） |
+
+来源取 `WebSearch` / `WebFetch` 的调用与结果；产物取写入类工具的 `file_path` 与会话自己维护的
+文件快照。若某轮在会话里找不到对应记录（常见于会话被重建或该轮由旧引擎跑过），
+接口会明确标注原因，而不是给出空数据。细节见[技术文档 §5C](docs/技术文档.md)。
+| GET | `/api/engine` | 引擎状态 + 可选的会话参数目录 + 当前 CLI 参数预览 |
+
+## Workbuddy 定时任务
+
+用这个接口触发每日探究（异步，立即返回 202）：
+
+```bash
+curl -X POST http://127.0.0.1:8787/api/jobs/run \
+  -H "Content-Type: application/json" \
+  -d '{"trigger":"workbuddy-daily"}'
+```
+
+变体：
+
+```jsonc
+{ "trigger": "workbuddy-daily", "wait": true }        // 等跑完再返回（可能数分钟）
+{ "trigger": "manual", "idea_ids": [1, 3] }           // 只跑指定想法
+{ "trigger": "manual", "max_ideas": 5 }               // 限制本轮处理数量
+```
+
+其他：`GET /api/jobs/status` 查状态 · `GET /api/stream` 订阅实时进度(SSE) · `GET /api/runs/<id>` 取结果。
+
+想加一层保护就设 `ZIAN_TRIGGER_TOKEN`，然后请求时带 `X-Trigger-Token` 头。
+
+## 配置（环境变量）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `ZIAN_PORT` | `8787` | 服务端口 |
+| `ZIAN_HOST` | `127.0.0.1` | 监听地址（只本机访问） |
+| `ZIAN_DB` | `data/zian.db` | SQLite 路径 |
+| `ZIAN_ENGINE` | `codebuddy` | 探究引擎 |
+| `ZIAN_CODEBUDDY_CLI` | `~/.local/codebuddy-cli/.../bin/codebuddy` | CodeBuddy CLI 路径 |
+| `ZIAN_CODEBUDDY_PERMISSION` | `bypassPermissions` | 传给 CLI 的权限模式 |
+| `ZIAN_ENGINE_TIMEOUT_MS` | `7200000` | 单想法探究安全时限（2 小时，0 = 真正不限制） |
+| `ZIAN_MAX_STEPS` | `0` | 单轮最大步数，**0 = 不限制** |
+| `ZIAN_MAX_IDEAS` | `3` | 每次运行处理几个想法 |
+| `ZIAN_EXPERIMENT_TIMEOUT_MS` | `120000` | 单个实验超时 |
+| `GITHUB_TOKEN` | 无 | 可选，提升 GitHub API 额度 |
+| `ZIAN_TRIGGER_TOKEN` | 无 | 可选，触发接口令牌 |
+
+> **不限制步数 ≠ 不超时**：步数已按要求取消上限，但仍保留一道很大的安全时限
+> （`ZIAN_ENGINE_TIMEOUT_MS`，默认 2 小时），否则一个卡死的会话会永久占住任务队列。
+
+## 检索源
+
+| 源 | 类型 | 接入方式 |
+|---|---|---|
+| Bing / 360 / 搜狗 | 网页 | HTML 解析（已处理跳转链接还原） |
+| 知乎 / 小红书 / CSDN / 掘金 | 社区 | 搜索引擎 `site:` 定向检索 |
+| B站 | 视频 | 官方搜索 API + 视频详情 API |
+| arXiv | 论文 | 官方 API + **HTML 全文抓取** |
+| GitHub | 代码 | 官方 API：仓库检索 + 文件树 + 核心源码 |
+| Hacker News | 社区 | Algolia API |
+| InfoQ / 掘金 / HN | RSS | RSS 解析 |
+
+结果会做**域名黑名单过滤**（翻译站、聚合壳、下载站等）和**相关度打分**（中文 bigram + 英文词重叠），
+避免「关键词命中但毫无信息量」的结果污染上下文。
+
+## 实验沙箱
+
+机器生成的代码在 `data/experiments/attempt-<id>-<时间>/` 里运行，限制如下：
+
+- 命令必须在**白名单**内（`node`/`npm`/`npx`/`tsc`/`python`/`go`/`cargo`…），本机实际只有 Node 可用
+- 禁止 shell 元字符（`&&` `;` `|` `` ` `` `$` `>` 等），禁止绝对路径与 `..` 穿越
+- 写文件只能落在本次实验目录内（越界直接抛错）
+- `npm install` 前必须先有 `package.json`；禁止指向实验目录外的 `--prefix`/`--registry`
+- 超时强制杀进程树；输出有大小上限；**API Key 等敏感环境变量从子进程环境中剔除**
+
+> 这是「防误伤」级别的隔离，不是对抗恶意代码的强沙箱。请把它当作本地可信环境使用。
+
+## 目录结构
+
+```
+src/
+  server.js       HTTP 服务：REST API + SSE + 静态资源
+  engine.js       探究引擎抽象：可用性探测 / 派发 / 明确报错
+  engine/
+    codebuddy.js  CodeBuddy CLI 适配器：一个想法 = 一个会话
+  agent/
+    run.js        探究编排：选题 → 驱动会话 → 结论回写数据库
+  sources/        检索源适配器（Bing/360/B站/arXiv/GitHub/HN/RSS）
+  extract.js      正文提取、GitHub 仓库深度分析、arXiv 全文抓取
+  evidence.js     轮次证据：从会话记录里切出每轮的来源与产物（只读）
+  executor.js     实验沙箱：命令白名单、路径守卫、超时、输出捕获
+  store.js        SQLite 表结构与数据访问
+  bus.js          事件总线（驱动 SSE 实时推送）
+  artifacts.js    实验产物定位
+  config.js       配置与环境变量
+public/           前端（原生 JS SPA，无构建）
+scripts/
+  seed.js         写入初始想法
+  smoke.js        服务端 51 项接口冒烟测试
+  test-*.js       引擎/提取/沙箱/前端 分项测试
+  verify-docs.js  核对文档与代码是否一致
+```
+
+## 测试
+
+```bash
+node scripts/smoke.js          # 51 项 HTTP/API/沙箱守卫测试（用临时库，不污染数据）
+node scripts/test-frontend.js  # 89 项前端渲染与 DOM 契约测试（无需浏览器）
+node scripts/test-sessions.js  # 34 项会话解析测试（transcript 格式、坏行容错、统计）
+node scripts/test-evidence.js  # 42 项轮次证据抽取测试（来源解析、产物抽取、时间窗、路径归类）
+node scripts/acceptance.js     # 35 项需求验收（需要服务已在 8787 运行）
+node scripts/test-executor.js  # 沙箱：超时杀进程、路径穿越、命令白名单
+node scripts/test-extract.js   # 正文提取、GitHub 仓库分析、arXiv 全文
+node scripts/test-frontend-engine.js # 6 项「引擎不可用」时的 UI 行为
+node scripts/test-engine.js    # 引擎链路：会话新建/resume、结论回写（会真实消耗额度）
+node scripts/test-run.js       # 真实跑一轮完整探究
+node scripts/verify-docs.js    # 核对《技术文档》里引用的事实/行数是否与代码一致
+```
+
+## 运维脚本
+
+```bash
+node scripts/cleanup-stale.js          # 清理进程被终止后残留的 running 批次/轮次
+node scripts/cleanup-test-artifacts.js # 清理测试批次与其轮次、来源、失败记录
+node scripts/data-audit.js             # 数据溯源：区分真实探究产出与测试残留
+node scripts/inspect.js                # 打印完整证据链（路径、来源、实验输出、失败原因）
+```
+
+## 文档
+
+- **[技术文档.md](docs/技术文档.md)** —— 完整技术说明书：功能清单、架构分层、时序、
+  **每个接口的作用与触发机制**、数据模型、核心实现原理（引擎会话机制、相关度算法、
+  GitHub 文件打分、沙箱隔离）、部署配置、测试与已知限制。
+
+## 数据与备份
+
+所有状态都在 `data/zian.db`（SQLite，WAL 模式）。想备份直接复制这个文件；
+想清空就删掉它（连同 `-wal`/`-shm`）。实验产物在 `data/experiments/`。
+
+```bash
+node scripts/cleanup.js           # 预演：找出测试批次
+node scripts/cleanup.js --apply   # 删除测试批次及其轮次/来源/实验产物
+node scripts/inspect.js           # 打印完整证据链（路径、来源、实验输出、失败原因）
+node scripts/seed.js              # 写入 3 个初始想法（已有想法时跳过）
+```
+
+## 实测环境与已知限制
+
+这套系统在本机实测跑通了两个真实想法（都得到 `solved`，各带可运行验证代码）。
+以下是实测中确认的环境限制，**不是 bug**，但会影响 agent 的效率：
+
+| 现象 | 原因 | 现状 |
+|---|---|---|
+| `raw.githubusercontent.com` 经常超时 | 本机网络对 raw CDN 不稳定 | agent 会自动换用别的来源；失败也会如实记在路径里 |
+| GitHub API 每小时 60 次（匿名） | GitHub 限流 | 自动降级为下载仓库压缩包分析代码；填 Token 可根治 |
+| 知乎正文 403 | 反爬 | 仅拿得到搜索摘要；URL 仍保留可点开 |
+| 小红书正文抓不到 | 反爬 + 需登录 | 同知乎 |
+| `ai-sdk.dev`、部分文档站 403/超时 | 站点策略 | agent 会换来源 |
+| Google / DuckDuckGo / 维基百科 不可达 | 本机网络 | 已默认不启用，用 Bing + 360 替代 |
+| 只有 Node.js 可用（无 Python） | 本机环境 | agent 已知晓，实验统一用 Node 写 |
+
+**判断「已解决」的证据强度**：`solved` 表示 agent 写出了可运行代码并跑出 PASS，或有明确来源支撑的落地方案。
+但请注意——**它验证的是机制是否成立，不等于生产可用性**。真正上线前仍需你自己复核（前端会把
+实验源码和原始输出都摊开，方便你核对）。最终是否「解决」由你打勾决定，agent 不会自己改状态。
+
+## 交互成本提示
+
+一轮探究约消耗 2-5 分钟、几十次模型调用与上百条检索；每轮会真实抓取正文并运行代码。
+如果想控制用量，可以在「设置」页调低「单轮最大工具步数」和「每次运行最多处理几个想法」。
+

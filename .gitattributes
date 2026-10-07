@@ -1,0 +1,4 @@
+# 统一换行策略：源码与文档用 LF，Windows 脚本用 CRLF
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.vbs text eol=crlf
