@@ -129,20 +129,34 @@ function scheduleRestart() {
   restarting = true;
 
   const startedAt = Date.now();
+  const logPath = path.join(config.dataDir, 'logs', 'server.log');
+
+  // 新实例的 stdout/stderr 直接接到 server.log（追加）。
+  // 为什么不图省事用 stdio:'ignore'：那等于把新实例的输出全丢掉——它要是起来之后崩了，
+  // 日志里一条都不留，只剩"重启完就没了"，根本没法排查。这里复刻 start.cmd 的 `>> server.log`，
+  // 让它和正常启动的实例一样留痕。（句柄在 spawn 后立刻关掉，但子进程已经拿到手了。）
+  let out = null;
+  try { out = fs.openSync(logPath, 'a'); } catch { out = null; }
+  const stdio = out === null
+    ? ['ignore', 'ignore', 'ignore']
+    : ['ignore', out, out];
+
   const child = spawn(process.execPath, [path.join(config.root, 'src', 'server.js')], {
     cwd: config.root,
     detached: true,
     windowsHide: true,
-    stdio: ['ignore', 'ignore', 'ignore'],
-    env: restartEnv(),
+    stdio,
+    env: { ...restartEnv(), ZIAN_STDIO_LOG: logPath },
   });
+  if (out !== null) { try { fs.closeSync(out); } catch { /* ignore */ } }
+
   child.on('error', (err) => {
     console.error(`[restart] 派出新实例失败: ${err.message}`);
   });
   child.unref();
 
   const logLine = (msg) => {
-    try { fs.appendFileSync(path.join(config.dataDir, 'logs', 'server.log'), `[restart] ${msg}\n`); } catch { /* 日志写不了也不能拦住重启 */ }
+    try { fs.appendFileSync(logPath, `[restart] ${msg}\n`); } catch { /* 日志写不了也不能拦住重启 */ }
   };
   logLine(`pid ${process.pid} 准备退出，新实例 pid ${child.pid} 将在 ${RESTART_DELAY_MS}ms 后监听 ${config.host}:${config.port}`);
 
@@ -732,6 +746,33 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
+  /**
+   * 重启派出来的新实例自己接管 stdout/stderr。
+   *
+   * 为什么要显式做这件事，而不是只靠 spawn 时把日志文件的 fd 塞进 stdio：
+   * 父进程是"回完 202 就退出"的，它留给子进程的 fd 在某些路径下并不可靠——
+   * 实测踩过：新实例正常监听、接口可用，但**启动 banner 一个字都没落进 server.log**，
+   * 于是"重启后崩了"这一类问题完全没有线索。这里改成子进程自己按路径打开追加句柄、
+   * 直接覆盖 process.stdout/stderr 的 write 实现，不依赖任何继承来的句柄。
+   *
+   * 注意同步写：这个进程随后会 process.exit()，异步流式写入会丢尾巴。
+   */
+  const stdioLogPath = process.env.ZIAN_STDIO_LOG;
+  if (stdioLogPath) {
+    delete process.env.ZIAN_STDIO_LOG;
+    try {
+      const fd = fs.openSync(stdioLogPath, 'a');
+      const write = (chunk, enc) => {
+        try {
+          fs.writeSync(fd, typeof chunk === 'string' ? Buffer.from(chunk, enc || 'utf8') : chunk);
+        } catch { /* 日志写不了也不能影响服务 */ }
+        return true;
+      };
+      process.stdout.write = write;
+      process.stderr.write = write;
+    } catch { /* 打不开就退回默认行为 */ }
+  }
+
   /**
    * 全局兜底。
    *
