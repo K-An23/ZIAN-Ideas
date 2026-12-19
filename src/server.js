@@ -15,7 +15,7 @@ const sessions = require('./sessions');
 const evidence = require('./evidence');
 const { bus } = require('./bus');
 const { providerCatalog } = require('./sources');
-const { runJob } = require('./agent/run');
+
 
 ensureDirs();
 
@@ -184,40 +184,22 @@ function scheduleRestart() {
   return { child, delayMs: RESTART_DELAY_MS };
 }
 
-/* --------------------------------- agents -------------------------------- */
-
-// Only one job may run at a time; the promise is kept so triggers can await it.
-let currentJob = null;
-
-function startJob(opts) {
-  if (currentJob) return { alreadyRunning: true, runId: currentJob.runId };
-
-  // runJob 在创建批次前会 await 一次引擎探测，所以 runId 不能靠
-  // 事后读 activeRun() 拿（那时可能还没建记录）——用回调把 id 交出来。
-  let resolveRunId;
-  const runIdReady = new Promise((r) => { resolveRunId = r; });
-
-  const p = runJob({ ...opts, onRunCreated: (id) => resolveRunId(id) })
-    .then((r) => { currentJob = null; return r; })
-    .catch((err) => {
-      currentJob = null;
-      resolveRunId(null);
-      bus.publish('run_end', { message: `任务异常: ${err.message}`, error: err.message });
-      return { error: err.message };
-    });
-
-  // 保持旧行为：currentJob 可直接 await 拿到结果
-  currentJob = p;
-  p.runIdReady = runIdReady;
-  return p;
-}
-
 /* --------------------------------- routes -------------------------------- */
 
 async function handleApi(req, res, url) {
   const p = url.pathname;
   const method = req.method;
 
+  if (p === '/api/jobs/run') return error(res,410,'想法仅记录，自动探究已停用');
+  if (p === '/api/desk') {
+    const desk = require('./desk');
+    if (method === 'GET') return json(res,200,desk.state());
+    if (method !== 'POST') return error(res,405,'方法不支持');
+    try {
+      desk.save(await readBody(req));
+      return json(res,200,{ok:true});
+    } catch (err) {return error(res,400,err.message);}
+  }
   // ---- system
   if (p === '/api/health') {
     const eng = await engine.describe();
@@ -226,7 +208,7 @@ async function handleApi(req, res, url) {
       version: require('../package.json').version,
       now: new Date().toISOString(),
       ...eng,
-      jobRunning: Boolean(currentJob),
+      jobRunning: false,
       db: config.dbPath,
     });
   }
@@ -242,7 +224,7 @@ async function handleApi(req, res, url) {
     const body = await readBody(req).catch(() => ({}));
     const force = body.force === true || url.searchParams.get('force') === '1';
     const active = store.activeRun();
-    if ((currentJob || active) && !force) {
+    if ((active) && !force) {
       return json(res, 409, {
         ok: false,
         error: '有任务正在运行，重启会中断它（本轮的会话不会产出结论）',
@@ -590,59 +572,10 @@ async function handleApi(req, res, url) {
   }
 
   // ---- agent triggers
-  if (p === '/api/jobs/run' && method === 'POST') {
-    if (config.triggerToken) {
-      const token = req.headers['x-trigger-token'] || url.searchParams.get('token');
-      if (token !== config.triggerToken) return error(res, 401, 'trigger token 无效');
-    }
-    const body = await readBody(req).catch(() => ({}));
-    const wait = body.wait === true || url.searchParams.get('wait') === '1';
-    const active = store.activeRun();
-    if (currentJob || active) {
-      return json(res, 409, { ok: false, error: '已有任务在运行中', runId: active?.id || null });
-    }
-
-    // 引擎不可用时明确拒绝，而不是接受任务后什么都不发生。
-    // 这里用 deep 探测真的确认「已登录」——否则任务会在跑到一半时才发现没登录。
-    const engineStatus = await engine.status({ deep: true });
-    if (!engineStatus.ok) {
-      return json(res, 503, {
-        ok: false,
-        error: engineStatus.detail,
-        engine: engineStatus.kind,
-        engineLabel: engineStatus.label,
-        hint: '探究需要 CodeBuddy 作为推理引擎。完成登录后重试。',
-      });
-    }
-
-    const opts = {
-      trigger: String(body.trigger || url.searchParams.get('trigger') || 'workbuddy').slice(0, 40),
-      ideaIds: Array.isArray(body.idea_ids) ? body.idea_ids.map(Number).filter(Number.isFinite) : null,
-      maxIdeas: body.max_ideas ? Number(body.max_ideas) : undefined,
-    };
-    if (wait) {
-      const summary = await startJob(opts);
-      return json(res, 200, { ok: !summary.error, ...summary });
-    }
-    const promise = startJob(opts);
-    // 等 runJob 真的建好批次记录，这样 202 里能给出准确的 runId
-    const runId = await Promise.race([
-      promise.runIdReady,
-      new Promise((r) => setTimeout(() => r(null), 8000)),
-    ]);
-    return json(res, 202, {
-      ok: true,
-      accepted: true,
-      runId: runId ?? store.activeRun()?.id ?? null,
-      engine: engineStatus.kind,
-      sessionHint: '一个想法一个会话：可在「会话」页回放完整过程',
-      message: '任务已启动，进度可通过 /api/stream 实时订阅；完成后可用 /api/runs/<id> 查看结果',
-    });
-  }
   if (p === '/api/jobs/status' && method === 'GET') {
     const active = store.activeRun();
     return json(res, 200, {
-      running: Boolean(currentJob || active),
+      running: Boolean(active),
       run: active || null,
       recent: store.listRuns(5),
     });
@@ -708,7 +641,7 @@ function handleStream(req, res, url) {
 
 function serveStatic(req, res, url) {
   let rel = decodeURIComponent(url.pathname);
-  if (rel === '/') rel = '/index.html';
+  if (rel === '/' || rel === '/index.html') rel = '/desk.html';
   const full = path.join(config.publicDir, rel);
   const base = path.resolve(config.publicDir);
   if (!path.resolve(full).startsWith(base)) return error(res, 403, 'forbidden');
@@ -729,7 +662,8 @@ function serveStatic(req, res, url) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  if (!['127.0.0.1','localhost'].some(host=>req.headers.host===host+':'+config.port)
+      || (req.headers.origin && req.headers.origin!=='http://'+req.headers.host)) return error(res,403,'仅限本机同源访问');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type,X-Trigger-Token');
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
@@ -831,6 +765,7 @@ if (require.main === module) {
 
 function startListening() {
   server.listen(config.port, config.host, async () => {
+    require("./desk").start();
     const base = `http://${config.host}:${config.port}`;
     // 引擎探测失败不应让服务起不来：探测本身可能因为 CLI 被占用而偶发失败，
     // 但 HTTP 服务必须照常可用（引擎状态只影响探究，不影响看板/会话/设置）。
@@ -852,7 +787,6 @@ function startListening() {
     if (toFile) {
       console.log(`\n  ZIAN Ideas server started  ${new Date().toISOString()}`);
       console.log(`  console:     ${base}`);
-      console.log(`  workbuddy:   POST ${base}/api/jobs/run`);
       console.log(`  event stream:GET  ${base}/api/stream`);
       console.log(`  database:    ${config.dbPath}`);
       console.log(`  engine:      ${engLine}`);
@@ -861,7 +795,6 @@ function startListening() {
     } else {
       console.log(`\n  想法探究系统已启动`);
       console.log(`  控制台:      ${base}`);
-      console.log(`  Workbuddy:   POST ${base}/api/jobs/run`);
       console.log(`  实时事件流:  GET  ${base}/api/stream`);
       console.log(`  数据库:      ${config.dbPath}`);
       console.log(`  探究引擎:    ${eng.engineLabel} ${eng.engineReady ? '已就绪' : '不可用'}`);

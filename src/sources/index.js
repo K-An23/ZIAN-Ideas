@@ -323,8 +323,8 @@ function parseArxivXml(xml) {
 }
 
 async function searchArxiv(query, limit, { sortBy = 'relevance' } = {}) {
-  const q = query.replace(/[^\w\s:"+\-().]/g, ' ').trim();
-  const url = `http://export.arxiv.org/api/query?search_query=${encodeURIComponent(`all:${q}`)}`
+  const q = query.replace(/[^\w\u3400-\u9fff\s:"+\-().]/g, ' ').trim();
+  const url = `https://export.arxiv.org/api/query?search_query=${encodeURIComponent(`all:${q}`)}`
     + `&start=0&max_results=${limit}&sortBy=${sortBy}&sortOrder=descending`;
   const r = await fetchText(url, { headers: { Accept: 'application/atom+xml' } });
   if (!r.ok) return { provider: 'arxiv', ok: false, error: r.error || `HTTP ${r.status}`, results: [] };

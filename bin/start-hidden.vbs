@@ -3,5 +3,5 @@
 ' ?? 0 = ?????False = ?????????
 Dim sh
 Set sh = CreateObject("WScript.Shell")
-sh.Run "cmd /c ""D:\ZIAN-Ideas\bin\start.cmd""", 0, False
+sh.Run "cmd /c ""E:\personel_projects\ZIAN-Ideas\bin\start.cmd""", 0, False
 Set sh = Nothing

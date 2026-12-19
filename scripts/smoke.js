@@ -61,7 +61,7 @@ async function req(method, p, body) {
       check(`GET ${f} -> 200`, r.status === 200, `got ${r.status}`);
     }
     const html = await (await fetch(`${BASE}/`)).text();
-    check('index.html 含挂载点', html.includes('id="view"') && html.includes('/app.js'));
+    check('index.html 含挂载点', html.includes('id="view"') && html.includes('/desk.js'));
     const js = await (await fetch(`${BASE}/app.js`)).text();
     check('app.js 能取到且非空', js.length > 5000, `${js.length} bytes`);
 

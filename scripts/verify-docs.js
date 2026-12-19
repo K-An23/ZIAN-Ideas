@@ -15,6 +15,7 @@ const bytes = (f) => (fs.existsSync(f) ? fs.statSync(f).size : -1);
 
 console.log('=== 各文件真实规模 ===');
 const FILES = [
+  'src/desk.js', 'public/desk.js', 'public/desk.html', 'bin/notice.ps1',
   'src/server.js', 'src/store.js', 'src/extract.js', 'src/executor.js',
   'src/bus.js', 'src/artifacts.js', 'src/config.js', 'src/engine.js',
   'src/engine/codebuddy.js', 'src/sessions.js', 'src/evidence.js',
@@ -117,9 +118,9 @@ ok('排序 priority ASC + last_run_at ASC', store.includes('ORDER BY priority AS
 const server = read('src/server.js');
 ok('启动自愈标记 interrupted', server.includes("status: 'interrupted'"));
 ok('有 SSE 端点 /api/stream', server.includes("'/api/stream'"));
-ok('有并发锁 currentJob', server.includes('currentJob'));
-ok('触发令牌校验', server.includes('triggerToken'));
-ok('引擎未就绪时返回 503', server.includes('503'));
+ok('热点按主题防止并发',read('src/desk.js').includes('busy.has(topic.id)'));
+ok('自动探究已停用', server.includes("p === '/api/jobs/run') return error(res,410"));
+ok('热点独立调度',server.includes('require("./desk").start()'));
 ok('设置项 0 可保存（!== undefined 判断）', server.includes('body.maxStepsPerIdea !== undefined'));
 
 // 配置默认值
