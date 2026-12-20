@@ -77,7 +77,7 @@ async function compare(s){
   if(checking.has(s.topic)) return;
   const now=Date.now();
   const last=db.prepare("SELECT stamp,ok FROM metrics WHERE topic=? AND name='对照' ORDER BY stamp DESC LIMIT 1").get(s.topic);
-  if(now<s.finish && last && now-last.stamp<(last.ok?hour:600000)) return;
+  if(now<s.finish && last && now-last.stamp<(last.ok?hour:120000)) return;
   checking.add(s.topic);
   try{
     let n=0,complete=false;

@@ -75,13 +75,14 @@ async function synchronize(){
       let status='暂未核实，保留上次结果',release;
       try{
         const base='https://api.github.com/repos/'+repo;
-        const info=await require('./network').json(base);
-        if(info.full_name.toLowerCase()!==repo.toLowerCase() || info.private) throw Error();
+        // An unauthenticated release list also confirms public access, even if empty.
         const data=await require('./network').json(base+'/releases?per_page=10');
         if(!Array.isArray(data)) throw Error();
         release=data.find(r=>!r.draft&&!r.prerelease)?.tag_name;
         status=release?'已核实公开仓库':'已公开，近期无正式版';
-      }catch{}
+      }catch(err){
+        if(/\b(403|429)\b/.test(err.stderr||'')) status='GitHub 访问受限，稍后重试';
+      }
       if(!db.prepare('SELECT 1 FROM projects WHERE id=? AND github=?').get(p.id,p.github)) continue;
       record(p,'GitHub',release,p.github);
       db.prepare('INSERT INTO inventory(project,sync,status) VALUES(?,?,?) ON CONFLICT(project) DO UPDATE SET sync=excluded.sync,status=excluded.status').run(p.id,Date.now(),status);
@@ -119,7 +120,7 @@ function start(){
   inspect();
   setInterval(inspect,300000).unref();
   const check=()=>{
-    if(db.prepare("SELECT 1 FROM projects p LEFT JOIN inventory i ON p.id=i.project WHERE p.github<>'' AND coalesce(sync,0)<?").get(Date.now()-86400000))
+    if(db.prepare("SELECT 1 FROM projects p LEFT JOIN inventory i ON p.id=i.project WHERE p.github<>'' AND coalesce(sync,0)<? - CASE WHEN i.status LIKE '已%' THEN 86400000 ELSE 3600000 END").get(Date.now()))
       synchronize().catch(()=>console.warn('版本同步暂不可用'));
   };
   check();

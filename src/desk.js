@@ -130,9 +130,10 @@ async function check(topic,manual) {
       await publish(topic,'官方动态',rows,!topic.baseline);
       watch.log(topic.id,'官方',true,before,rows.length);
       notes.push(topic.baseline?'官方源已检查':'已建立官方源基线');
-    }catch{
-      watch.log(topic.id,'官方',false,before);
-      notes.push('官方源访问或解析失败，稍后重试');
+    }catch(e){
+      const reason=e.code==='ENOENT'?'系统命令不可用':typeof e.code==='number'?'网络错误 '+e.code:'访问或解析失败';
+      watch.log(topic.id,'官方',false,before,0,reason);
+      notes.push('官方源'+reason+'，稍后重试');
       network.recover().catch(()=>{});
     }
   }else notes.push('仅日报 · 待指定官方仓库或订阅');

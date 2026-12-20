@@ -120,7 +120,14 @@ function restartEnv() {
   // start.cmd 会显式设这一项给探究沙箱用；这里用当前解释器的绝对路径补齐同样的语义，
   // 并把它的目录放进 PATH，免得新实例派生的子进程依赖某个 shell 别名
   env.ZIAN_NODE_BIN = process.execPath;
-  env.PATH = `${path.dirname(process.execPath)}${path.delimiter}${env.PATH || ''}`;
+  // Object spread loses the case-insensitive lookup of Windows process.env.
+  const dirs = [path.dirname(process.execPath), ...(process.env.PATH || '').split(path.delimiter)];
+  if (process.platform === 'win32') {
+    const win = process.env.SystemRoot || 'C:\\Windows';
+    dirs.push(win, path.join(win, 'System32'), path.join(win, 'System32', 'WindowsPowerShell', 'v1.0'));
+    for (const name of Object.keys(env)) if (name.toUpperCase() === 'PATH') delete env[name];
+  }
+  env.PATH = [...new Set(dirs.filter(Boolean))].join(path.delimiter);
   return env;
 }
 
