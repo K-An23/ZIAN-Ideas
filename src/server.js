@@ -196,7 +196,7 @@ async function handleApi(req, res, url) {
     if (method === 'GET') return json(res,200,desk.state());
     if (method !== 'POST') return error(res,405,'方法不支持');
     try {
-      desk.save(await readBody(req));
+      await desk.save(await readBody(req));
       return json(res,200,{ok:true});
     } catch (err) {return error(res,400,err.message);}
   }

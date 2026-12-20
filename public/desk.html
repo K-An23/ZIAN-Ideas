@@ -10,8 +10,8 @@ header{padding:24px 0 18px;justify-content:space-between}header strong{font:800 
 button,input,textarea,select{font:inherit;color:inherit;border:1px solid #dce1d9;background:white;border-radius:12px;padding:9px 14px}
 button,a{cursor:pointer}button:hover{border-color:#54856c;background:#edf5e8}
 button.primary,nav .active{background:#225c49;color:white;border-color:#225c49}
-nav button,.tools button{background:none;border-color:transparent;font-weight:600}
-.tools .active{background:#ffe8a1}
+nav button,.tools button:not(.primary){background:none;border-color:transparent;font-weight:600}
+.tools button.active:not(.primary){background:#ffe8a1}
 .hero{background:#ffeaad;border-radius:26px;padding:28px 36px;position:relative;overflow:hidden;margin:10px 0 24px}
 .hero:after{content:'☀';font:215px/1 Georgia;position:absolute;right:4%;top:-29px;color:#f5ae39;transform:rotate(12deg)}
 h1{font-size:32px;letter-spacing:1px;margin:0}h2{font-size:20px;margin:0;overflow-wrap:anywhere}
@@ -30,6 +30,9 @@ dialog::backdrop{background:#142f2c66}label{display:block;margin:12px 0;font-siz
 label :is(input,textarea,select){display:block;width:100%;margin-top:4px}textarea{resize:vertical}
 #drawer{margin:0 0 0 auto;height:100dvh;max-height:none;border-radius:18px 0 0 18px}
 section{border-top:1px solid #ddd;padding:16px 0}#error,.danger{color:#ad4931}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stats div{background:#f4f7f2;padding:10px;border-radius:12px}.stats strong{display:block}
+.vote button{font-size:12px;padding:3px 9px}.vote small{margin-right:auto}#filters{display:flex;flex-wrap:wrap}s{overflow-wrap:anywhere}
 [hidden]{display:none!important}
 @media(max-width:650px){main{padding:0 14px 50px}.hero{padding:20px}.hero:after{font-size:88px;top:0}.tools input{width:100%}header{padding-top:14px}nav{gap:0}}
 </style>
