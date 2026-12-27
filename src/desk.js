@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const store = require('./store');
 const { db } = store;
 const { config } = require('./config');
@@ -507,7 +507,15 @@ async function save(b) {
   if (b.action === 'openObsidianFile') {
     const fp = b.filepath || db.prepare('SELECT filepath FROM idea_obsidian WHERE idea=?').get(Number(b.id) || 0)?.filepath;
     if (!fp || !fs.existsSync(fp)) throw Error('关联的 Obsidian 文件不存在');
-    execFile('explorer.exe', ['/select,', path.resolve(fp)], { windowsHide: true }, () => {});
+    if (!process.env.ZIAN_NO_DIALOG) {
+      const child = spawn('explorer.exe', [`/select,${path.resolve(fp)}`], {
+        detached: true,
+        windowsHide: false,
+        stdio: 'ignore',
+      });
+      child.on('error', () => {});
+      child.unref();
+    }
     return { opened: true };
   }
   if (b.action === 'batchIdeas') {

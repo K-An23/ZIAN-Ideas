@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFile, execFileSync } = require('node:child_process');
+const { execFile, execFileSync, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const runAsync = promisify(execFile);
 const store = require('./store');
@@ -175,10 +175,33 @@ function readGitMeta(dir, { bypassCache = false } = {}) {
     github = remotes.find((r) => r.name === 'origin')?.url || remotes[0]?.url || '';
   } catch { /* ignore */ }
 
+  // 读取远端追踪分支 origin/<branch> 的 SHA，零进程判断本地是否有未推送的新提交
+  let originSha = '';
+  if (branch && branch !== 'HEAD') {
+    const remoteRefRel = `refs/remotes/origin/${branch}`;
+    const remoteRefFile = path.join(gitDir, ...remoteRefRel.split('/'));
+    try {
+      if (fs.existsSync(remoteRefFile)) {
+        originSha = fs.readFileSync(remoteRefFile, 'utf8').trim().slice(0, 7);
+      } else {
+        originSha = (getPacked().get(remoteRefRel) || '').slice(0, 7);
+      }
+    } catch { /* ignore */ }
+  }
+  const gitSyncState = !headSha
+    ? 'local-only'
+    : (originSha && originSha === headSha)
+      ? 'synced'
+      : (originSha || github)
+        ? 'ahead'
+        : 'local-only';
+
   const val = {
     hasGit: true,
     branch,
     headSha,
+    originSha,
+    gitSyncState,
     headDate: '',
     headSubject: '',
     latestTag,
@@ -420,7 +443,9 @@ function list() {
     p.category = p.category || (p.location ? '独立项目' : '构思');
     p.published = p.github ? '已发布' : (p.published === '已发布' ? '已发布' : '未发布');
     p.exists = p.location ? folder(p.location) : null;
-    p.hasGit = p.location ? hasOwnGit(p.location) : false;
+    const gm = p.location ? readGitMeta(p.location) : { hasGit: false };
+    p.hasGit = gm.hasGit;
+    p.gitSyncState = p.location ? (gm.hasGit ? gm.gitSyncState : 'no-git') : '';
     p.local = version(p.location);
     p.plans = db.prepare('SELECT * FROM plans WHERE project=? ORDER BY done,id DESC').all(p.id);
     p.pendingPlans = p.plans.filter((x) => !x.done).length;
@@ -675,12 +700,12 @@ async function syncProjectToGithub(b) {
     throw Error('未检测到关联的 GitHub 仓库：请选择“自动在 GitHub 创建仓库”或填写目标 GitHub 仓库地址');
   }
 
-  // 配置 origin（只写入干净的 HTTPS URL，绝不把 Token 写入 .git/config）
-  const cleanCloneUrl = `${targetGithub}.git`;
+  // 配置 origin（只写入干净的 HTTPS URL，绝不把 Token 写入 .git/config；测试环境下允许指定本地 bare 远端实测 git push）
+  const cleanCloneUrl = process.env.ZIAN_TEST_GIT_REMOTE || `${targetGithub}.git`;
   const existingOrigin = gitSyncCmd(dir, ['remote', 'get-url', 'origin']);
   if (!existingOrigin) {
     await runGit(dir, ['remote', 'add', 'origin', cleanCloneUrl]);
-  } else if (normalizeGithubUrl(existingOrigin) !== targetGithub) {
+  } else if (process.env.ZIAN_TEST_GIT_REMOTE || normalizeGithubUrl(existingOrigin) !== targetGithub) {
     await runGit(dir, ['remote', 'set-url', 'origin', cleanCloneUrl]);
   }
 
@@ -876,8 +901,16 @@ async function save(b) {
   if (!p) throw Error('项目不存在');
   if (b.action === 'removeProject') return db.prepare('DELETE FROM projects WHERE id=?').run(p.id);
   if (b.action === 'open' && folder(p.location)) {
-    execFile('explorer.exe', [path.resolve(p.location)], { windowsHide: true }, () => {});
-    return;
+    if (!process.env.ZIAN_NO_DIALOG) {
+      const child = spawn('explorer.exe', [path.resolve(p.location)], {
+        detached: true,
+        windowsHide: false,
+        stdio: 'ignore',
+      });
+      child.on('error', () => {});
+      child.unref();
+    }
+    return { opened: path.resolve(p.location) };
   }
   if (b.action === 'plan' && b.body?.trim()) return db.prepare('INSERT INTO plans(project,body,stamp) VALUES(?,?,?)').run(p.id, b.body.trim(), Date.now());
   if (b.action === 'finish') return db.prepare('UPDATE plans SET done=1-done WHERE id=? AND project=?').run(b.plan, p.id);

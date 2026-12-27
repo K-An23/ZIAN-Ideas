@@ -102,6 +102,101 @@ const wait=async()=>{
   const rendered=g.ZianMarkdown.renderMarkdown('- [ ] 待开发\n- [x] 已完成\n\n> [!IDEA] 构思\n> 见 [[本地检索]] 与 ==重点==');
   assert(rendered.includes('md-task') && rendered.includes('is-done'));
   assert(rendered.includes('md-callout-idea') && rendered.includes('md-wikilink') && rendered.includes('md-mark'));
+
+  // gitSync 端到端真实推送验证（无 .git 普通文件夹 -> 自动 git init -> 生成 .gitignore -> 提交 -> push 到本地 bare 远端）
+  const plainProj=path.join(dir,'PlainToPush');
+  const bareRemote=path.join(dir,'remote-bare.git');
+  fs.mkdirSync(plainProj,{recursive:true});
+  fs.mkdirSync(bareRemote,{recursive:true});
+  execFileSync('git',['-C',bareRemote,'init','--bare'],{stdio:'ignore'});
+  fs.writeFileSync(path.join(plainProj,'README.md'),'# PlainToPush\n\n测试一键初始化并推送远端。','utf8');
+  fs.writeFileSync(path.join(plainProj,'index.js'),'console.log("ok");\n','utf8');
+  const p2=await desk.save({action:'project',location:plainProj});
+  process.env.ZIAN_TEST_GIT_REMOTE=bareRemote;
+  try{
+    const syncOut=(await desk.save({
+      action:'gitSync',id:p2.id,initGit:true,commitChanges:true,
+      commitMessage:'feat: first sync test',createRepo:false,
+      remoteUrl:'https://github.com/K-An23/PlainToPush'
+    })).syncResult;
+    assert.equal(syncOut.github,'https://github.com/K-An23/PlainToPush');
+    assert(fs.existsSync(path.join(plainProj,'.gitignore')));
+    const remoteLog=execFileSync('git',['-C',bareRemote,'log','--all','--oneline'],{encoding:'utf8'}).trim();
+    assert(remoteLog.includes('feat: first sync test'));
+    const syncedCard=desk.state().projects.find(x=>x.id===p2.id);
+    assert.equal(syncedCard.gitSyncState,'synced');
+  }finally{
+    delete process.env.ZIAN_TEST_GIT_REMOTE;
+  }
+  await desk.save({action:'removeProject',id:p2.id});
+
+  // 前端 desk.js 类 Obsidian 想法编辑器 DOM 运行与快捷工具栏实测（防 createElement 标签名报错回归）
+  {
+    const vm=require('node:vm');
+    const els=new Map();
+    function mkNode(tag){
+      if(!/^[a-zA-Z][a-zA-Z0-9-]*$/.test(tag)) throw Error('非法 HTML 标签名: '+tag);
+      const n={
+        tagName:tag.toUpperCase(),className:'',textContent:'',innerHTML:'',value:'',hidden:false,disabled:false,
+        style:{},dataset:{},children:[],open:false,selectionStart:0,selectionEnd:0,
+        append(c){if(typeof c==='object')this.children.push(c);},
+        replaceChildren(){this.children=[];this.innerHTML='';},
+        querySelectorAll(){return [];},
+        querySelector(){return null;},
+        showModal(){this.open=true;},
+        close(){this.open=false;},
+        focus(){},
+        setRangeText(rep,s,e){this.value=this.value.slice(0,s)+rep+this.value.slice(e);},
+        classList:{add(){},remove(){},toggle(){},contains(){return false;}},
+      };
+      return n;
+    }
+    for(const id of ['tabs','date','title','intro','hero-actions','toolbar','filters','search','batch-btn','settings','add','banner-slot','batch-slot','error','view','editor','form','caption','subcaption','modal-x','fields','invalid','cancel','save','drawer','drawer-kicker','close','detail']){
+      els.set(id,mkNode(id==='editor'||id==='drawer'?'dialog':id==='form'?'form':'div'));
+    }
+    const ctx={
+      window:{ZianMarkdown:g.ZianMarkdown},ZianMarkdown:g.ZianMarkdown,
+      location:{hash:'#ideas'},
+      document:{hidden:false,getElementById:id=>els.get(id)||null,createElement:mkNode,createTextNode:s=>({text:s}),querySelector:()=>null},
+      fetch:async u=>({ok:true,status:200,json:async()=>u.includes('/api/ideas')?{obsidianDir:'',ideas:[{id:1,title:'测试想法',body:'初始内容',tags:'待开发构思',updated_at:new Date().toISOString()}]}:desk.state()}),
+      requestAnimationFrame:fn=>{fn();return 1;},cancelAnimationFrame:()=>{},
+      setInterval:()=>({unref(){}}),clearInterval:()=>{},confirm:()=>true,prompt:()=>'新标签',
+      FormData:function(){return [];},URL,Date,Math,Set,Map,Error,Number,String,Boolean,Object,Array,JSON,Promise,encodeURIComponent,
+    };
+    ctx.globalThis=ctx;
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','public','desk.js'),'utf8'),ctx);
+    await new Promise(r=>setTimeout(r,30));
+    assert.equal(els.get('error').textContent,'');
+    // 点击「＋ 新增想法」进入类 Obsidian 编辑器，验证工具栏按钮（B 粗体 / I 斜体 / ~~ 删除线 / / 分割线）与预设标签点击无报错
+    els.get('add').onclick();
+    assert.equal(els.get('error').textContent,'');
+    const studio=els.get('view').children[0];
+    assert(studio && studio.className==='obsidian-studio');
+    const findButtons=(root,out=[])=>{
+      if(root.tagName==='BUTTON') out.push(root);
+      for(const c of root.children||[]) findButtons(c,out);
+      return out;
+    };
+    const findTag=(root,t)=>{
+      if(root.tagName===t) return root;
+      for(const c of root.children||[]){const f=findTag(c,t);if(f)return f;}
+      return null;
+    };
+    const btns=findButtons(studio);
+    for(const expected of ['B 粗体','I 斜体','~~ 删除线','/ 分割线','H1','• 列表','☑ 待办','代码块','🔗 链接','[[双链]]']){
+      assert(btns.some(b=>b.textContent===expected),'缺少快捷按钮: '+expected);
+    }
+    const ta=findTag(studio,'TEXTAREA');
+    btns.find(b=>b.textContent==='B 粗体').onclick();
+    assert(ta.value.includes('**重点文字**'));
+    ta.selectionStart=ta.selectionEnd=ta.value.length;
+    btns.find(b=>b.textContent==='I 斜体').onclick();
+    assert(ta.value.includes('*斜体文字*'));
+    const tagBtn=btns.find(b=>b.textContent.includes('待开发构思'));
+    assert(tagBtn);
+    tagBtn.onclick();
+    assert.equal(els.get('error').textContent,'');
+  }
   assert.equal(feeds.canonical('https://example.org/a/?utm_medium=x#s'),'https://example.org/a');
   assert(feeds.relevant('Node.js','Node.js release'));
   assert(!feeds.relevant('uv','SUV driver'));

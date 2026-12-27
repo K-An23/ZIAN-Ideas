@@ -949,7 +949,7 @@ function renderIdeaStudio(container) {
     node(presetRow, 'small', '快速归类：');
     for (const pt of allExistingTags) {
       const has = s.tags.some((x) => x.toLowerCase() === pt.toLowerCase());
-      const pb = node(presetRow, (has ? '✓ ' : '+ ') + pt, () => {}, has ? 'selected' : '');
+      const pb = node(presetRow, 'button', (has ? '✓ ' : '+ ') + pt, has ? 'selected' : '');
       pb.type = 'button';
       pb.onclick = () => {
         if (has) s.tags = s.tags.filter((x) => x.toLowerCase() !== pt.toLowerCase());
@@ -1074,30 +1074,33 @@ function renderIdeaStudio(container) {
   }
 
   const tools = [
-    ['H1', () => insertLinePrefix('# ')],
-    ['H2', () => insertLinePrefix('## ')],
-    ['H3', () => insertLinePrefix('### ')],
+    ['B 粗体', () => insertMd('**', '**', '重点文字'), '加粗 (Ctrl+B)'],
+    ['I 斜体', () => insertMd('*', '*', '斜体文字'), '斜体 (Ctrl+I)'],
+    ['~~ 删除线', () => insertMd('~~', '~~', '删除文字'), '删除线'],
+    ['== 高亮', () => insertMd('==', '==', '高亮内容'), '荧光高亮'],
+    ['/ 分割线', () => insertMd('\n---\n', '', ''), '插入水平分割线'],
     '|',
-    ['B 粗体', () => insertMd('**', '**', '重点文字')],
-    ['I 斜体', () => insertMd('*', '*', '强调')],
-    ['== 高亮', () => insertMd('==', '==', '高亮内容')],
-    ['~~ 删除线', () => insertMd('~~', '~~', '已废弃')],
+    ['H1', () => insertLinePrefix('# '), '一级标题'],
+    ['H2', () => insertLinePrefix('## '), '二级标题'],
+    ['H3', () => insertLinePrefix('### '), '三级标题'],
     '|',
-    ['• 列表', () => insertLinePrefix('- ')],
-    ['1. 编号', () => insertLinePrefix('1. ')],
-    ['☑ 待办', () => insertLinePrefix('- [ ] ')],
+    ['• 列表', () => insertLinePrefix('- '), '无序列表'],
+    ['1. 编号', () => insertLinePrefix('1. '), '有序列表'],
+    ['☑ 待办', () => insertLinePrefix('- [ ] '), '可勾选待办项'],
     '|',
-    ['> 引用', () => insertLinePrefix('> ')],
-    ['💡 Callout', () => insertMd('\n> [!IDEA] 核心思路\n> ', '\n', '写下关键构想…')],
-    ['[[双链]]', () => insertMd('[[', ']]', '关联笔记标题')],
-    ['`代码`', () => insertMd('`', '`', 'code')],
-    ['代码块', () => insertMd('\n```python\n', '\n```\n', '# 示例代码')],
-    ['表格', () => insertMd('\n| 维度 | 方案 A | 方案 B |\n| --- | --- | --- |\n| 核心优势 | ', ' | 待补充 |\n', '本地优先')],
+    ['> 引用', () => insertLinePrefix('> '), '引用块'],
+    ['💡 Callout', () => insertMd('\n> [!IDEA] 核心思路\n> ', '\n', '写下关键构想…'), 'Obsidian 提示块'],
+    ['🔗 链接', () => insertMd('[', '](https://)', '链接标题'), '网页超链接'],
+    ['[[双链]]', () => insertMd('[[', ']]', '关联笔记标题'), 'Obsidian 双链'],
+    ['`代码`', () => insertMd('`', '`', 'code'), '行内代码'],
+    ['代码块', () => insertMd('\n```python\n', '\n```\n', '# 示例代码'), '多行代码块'],
+    ['表格', () => insertMd('\n| 维度 | 方案 A | 方案 B |\n| --- | --- | --- |\n| 核心优势 | ', ' | 待补充 |\n', '本地优先'), '插入 Markdown 表格'],
   ];
   for (const t of tools) {
     if (t === '|') { node(tb, 'span', '', 'md-sep'); continue; }
     const b = node(tb, 'button', t[0]);
     b.type = 'button';
+    if (t[2]) b.title = t[2];
     b.onclick = t[1];
   }
 
@@ -1695,6 +1698,10 @@ function render() {
       node(meta, 'small', item.version ? `版本 ${item.version}` : '未标版本', 'mono');
       if (item.local && item.local !== item.version) node(meta, 'small', `· 本地 ${item.local}`, 'mono');
       if (item.release) node(meta, 'small', `· Release ${item.release}`, 'mono');
+      if (item.gitSyncState === 'ahead') node(meta, 'span', '本地有新提交待推送', 'pill warm');
+      else if (item.gitSyncState === 'synced') node(meta, 'span', 'Git 已同步远端', 'pill');
+      else if (item.gitSyncState === 'local-only') node(meta, 'span', '仅本地 Git', 'pill muted');
+      else if (item.location && item.gitSyncState === 'no-git') node(meta, 'span', '尚未建独立 Git', 'pill muted');
       if (item.versionDiff) node(meta, 'span', '版本有差异', 'pill warm');
       if (item.status && item.github) node(meta, 'small', `· ${item.status}`);
 
@@ -1709,9 +1716,6 @@ function render() {
         node(card, 'div', (item.exists === false ? '⚠️ 路径不存在 · ' : '📁 ') + item.location, 'path-line');
       } else {
         node(card, 'small', '尚未绑定本地文件夹', 'sub');
-      }
-      if (item.deployment && item.deployment !== item.location) {
-        node(card, 'small', '部署目录 · ' + item.deployment, 'pill muted').style.marginTop = '6px';
       }
     } else if (page === 'ideas') {
       const tags = parseTags(item.tags);
@@ -1761,7 +1765,10 @@ function render() {
       button(foot, `待办与版本 (${pendingN})`, () => plans(id), pendingN ? 'primary' : 'soft');
       if (item.exists) {
         button(foot, '☁️ 同步到 GitHub', () => openGitSyncModal(item), 'soft');
-        button(foot, '打开目录', () => action({ action: 'open', id }, false), 'soft');
+        button(foot, '打开目录', async () => {
+          await action({ action: 'open', id }, false);
+          showBanner(`已在 Windows 资源管理器打开目录：${item.location}（若窗口未自动置顶，可点一下底部闪烁的资源管理器图标）`, 'ok');
+        }, 'soft');
       }
       button(foot, '编辑', () => openProjectModal(item), 'ghost');
     } else if (page === 'ideas') {
