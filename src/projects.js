@@ -1,129 +1,805 @@
 'use strict';
-const fs=require('node:fs');
-const path=require('node:path');
-const {execFile}=require('node:child_process');
-const {db}=require('./store');
-const {config}=require('./config');
-const root=path.dirname(config.root);
-db.exec("CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY, project INTEGER REFERENCES projects ON DELETE CASCADE, body TEXT, done INTEGER DEFAULT 0, stamp INTEGER);"+
-  "CREATE TABLE IF NOT EXISTS versions(project INTEGER REFERENCES projects ON DELETE CASCADE, source TEXT, version TEXT, stamp INTEGER, github TEXT DEFAULT '');"+
-  "CREATE TABLE IF NOT EXISTS inventory(project INTEGER PRIMARY KEY REFERENCES projects ON DELETE CASCADE, deployment TEXT DEFAULT '', sync INTEGER DEFAULT 0, status TEXT DEFAULT '')");
-if(!db.prepare('PRAGMA table_info(inventory)').all().some(c=>c.name==='category'))
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFile, execFileSync } = require('node:child_process');
+const { promisify } = require('node:util');
+const runAsync = promisify(execFile);
+const store = require('./store');
+const { db } = store;
+const network = require('./network');
+
+db.exec(
+  "CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, location TEXT, version TEXT, github TEXT, published TEXT, stage TEXT, updated INTEGER);" +
+  "CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY, project INTEGER REFERENCES projects ON DELETE CASCADE, body TEXT, done INTEGER DEFAULT 0, stamp INTEGER);" +
+  "CREATE TABLE IF NOT EXISTS versions(project INTEGER REFERENCES projects ON DELETE CASCADE, source TEXT, version TEXT, stamp INTEGER, github TEXT DEFAULT '');" +
+  "CREATE TABLE IF NOT EXISTS inventory(project INTEGER PRIMARY KEY REFERENCES projects ON DELETE CASCADE, deployment TEXT DEFAULT '', sync INTEGER DEFAULT 0, status TEXT DEFAULT '')"
+);
+if (!db.prepare('PRAGMA table_info(inventory)').all().some((c) => c.name === 'category')) {
   db.exec("ALTER TABLE inventory ADD COLUMN category TEXT DEFAULT ''");
-const folder=p=>{try{return !!p && /^[A-Za-z]:[\\/]/.test(p) && fs.statSync(p).isDirectory();}catch{return false;}};
-function version(dir){
-  if(!folder(dir)) return '';
-  for(const name of ['manifest.json','package.json','addon/manifest.json','src/manifest.json','pyproject.toml','VERSION']){
-    try{
-      const file=path.join(dir,name);
-      if(fs.statSync(file).size>500000) continue;
-      const s=fs.readFileSync(file,'utf8').trim();
-      const v=name.endsWith('.json')?JSON.parse(s).version:name==='VERSION'?s:s.match(/^version\s*=\s*["']([^"']+)/m)?.[1];
-      if(typeof v==='string' && /^v?\d[\w.+-]{0,48}$/.test(v)) return v;
-    }catch{}
+}
+// 清理历史遗留的「待核实」文案，统一收敛为 已发布 / 未发布
+db.exec("UPDATE projects SET published = CASE WHEN github LIKE 'https://github.com/%' THEN '已发布' ELSE '未发布' END WHERE published = '待核实' OR published IS NULL OR published = ''");
+
+const folder = (p) => {
+  try { return !!p && /^[A-Za-z]:[\\/]/.test(p) && fs.statSync(p).isDirectory(); } catch { return false; }
+};
+
+/** 仅当该目录自身存在 .git 时才视为独立 Git 仓库，防止向上误命中父目录仓库 */
+const hasOwnGit = (dir) => {
+  try { return folder(dir) && fs.existsSync(path.join(dir, '.git')); } catch { return false; }
+};
+
+function gitSyncCmd(dir, args) {
+  try {
+    return execFileSync('git', ['-C', dir, ...args], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function normalizeGithubUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const m = s.match(/github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i);
+  if (!m) return '';
+  const slug = m[1];
+  if (slug.split('/').some((seg) => /^\.+$/.test(seg))) return '';
+  return `https://github.com/${slug}`;
+}
+
+function readGitMeta(dir) {
+  if (!hasOwnGit(dir)) {
+    return { hasGit: false, branch: '', headSha: '', headDate: '', headSubject: '', latestTag: '', github: '', published: '未发布' };
+  }
+  const branch = gitSyncCmd(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) || 'main';
+  const headSha = gitSyncCmd(dir, ['rev-parse', '--short', 'HEAD']);
+  const headDate = headSha ? gitSyncCmd(dir, ['log', '-1', '--format=%cs']) : '';
+  const headSubject = headSha ? gitSyncCmd(dir, ['log', '-1', '--format=%s']) : '';
+  let latestTag = headSha ? gitSyncCmd(dir, ['describe', '--tags', '--abbrev=0']) : '';
+  if (!latestTag) {
+    const tags = gitSyncCmd(dir, ['tag', '--sort=-creatordate']);
+    latestTag = tags ? tags.split(/\r?\n/)[0].trim() : '';
+  }
+  let github = '';
+  const remotesRaw = gitSyncCmd(dir, ['remote', '-v']);
+  if (remotesRaw) {
+    const lines = remotesRaw.split(/\r?\n/);
+    for (const line of lines) {
+      const parts = line.trim().split(/\s+/);
+      if (parts[0] === 'origin') {
+        const u = normalizeGithubUrl(parts[1]);
+        if (u) { github = u; break; }
+      }
+    }
+    if (!github) {
+      for (const line of lines) {
+        const parts = line.trim().split(/\s+/);
+        const u = normalizeGithubUrl(parts[1]);
+        if (u) { github = u; break; }
+      }
+    }
+  }
+  return {
+    hasGit: true,
+    branch,
+    headSha,
+    headDate,
+    headSubject,
+    latestTag,
+    github,
+    published: github ? '已发布' : '未发布',
+  };
+}
+
+function manifestVersion(dir) {
+  if (!folder(dir)) return '';
+  for (const name of ['manifest.json', 'package.json', 'addon/manifest.json', 'src/manifest.json', 'pyproject.toml', 'VERSION']) {
+    try {
+      const file = path.join(dir, name);
+      if (fs.statSync(file).size > 500000) continue;
+      const s = fs.readFileSync(file, 'utf8').trim();
+      const v = name.endsWith('.json')
+        ? JSON.parse(s).version
+        : name === 'VERSION'
+          ? s
+          : s.match(/^version\s*=\s*["']([^"']+)/m)?.[1];
+      if (typeof v === 'string' && /^v?\d[\w.+-]{0,48}$/.test(v)) return v;
+    } catch { /* ignore */ }
   }
   return '';
 }
-function discover(records){
-  const known=new Set(records.filter(x=>x.location).map(x=>path.resolve(x.location).toLowerCase()));
-  const candidates=[];
-  function scan(base){
-    let dirs;
-    try{dirs=fs.readdirSync(base,{withFileTypes:true});}catch{return;}
-    for(const d of dirs){
-      if(!d.isDirectory() || /^[._]|^node_modules$/.test(d.name)) continue;
-      const location=path.join(base,d.name);
-      if(known.has(location.toLowerCase())) continue;
-      if(base===root && ['Zotero_plugins','RSI','ASI'].includes(d.name)){scan(location);continue;}
-      candidates.push({location,title:d.name,version:version(location)});
+
+/** 优先使用 Git 最新标签或最新提交版本，结合清单版本号 */
+function version(dir) {
+  if (!folder(dir)) return '';
+  const git = readGitMeta(dir);
+  const mVer = manifestVersion(dir);
+  if (git.latestTag) return git.latestTag;
+  if (mVer && git.headSha) return `${mVer} (${git.headSha})`;
+  if (mVer) return mVer;
+  if (git.headSha) return git.headSha;
+  return '';
+}
+
+function extractReadme(dir) {
+  if (!folder(dir)) return { hasReadme: false, readmeFile: '', readmeSummary: '', readmeFull: '' };
+  const preferred = ['readme.md', 'readme.zh-cn.md', 'readme_cn.md', 'readme.txt', 'readme'];
+  let foundName = '';
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile());
+    for (const p of preferred) {
+      const hit = entries.find((e) => e.name.toLowerCase() === p);
+      if (hit) { foundName = hit.name; break; }
     }
+    if (!foundName) {
+      const fallback = entries.find((e) => /^readme/i.test(e.name));
+      if (fallback) foundName = fallback.name;
+    }
+  } catch { /* ignore */ }
+  if (!foundName) return { hasReadme: false, readmeFile: '', readmeSummary: '', readmeFull: '' };
+
+  let raw = '';
+  try {
+    const fullPath = path.join(dir, foundName);
+    const buf = fs.readFileSync(fullPath);
+    if (buf.subarray(0, 4000).includes(0)) return { hasReadme: false, readmeFile: '', readmeSummary: '', readmeFull: '' };
+    raw = buf.toString('utf8').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
+  } catch {
+    return { hasReadme: false, readmeFile: '', readmeSummary: '', readmeFull: '' };
   }
-  scan(root);
-  return candidates;
-}
-function record(p,source,value,github=''){
-  if(!value) return;
-  const last=db.prepare('SELECT version FROM versions WHERE project=? AND source=? AND github=? ORDER BY rowid DESC LIMIT 1').get(p.id,source,github);
-  if(last?.version!==value) db.prepare('INSERT INTO versions VALUES(?,?,?,?,?)').run(p.id,source,value,Date.now(),github);
-}
-function list(){
-  const projects=db.prepare('SELECT p.*,i.deployment,i.sync,i.status,i.category FROM projects p LEFT JOIN inventory i ON i.project=p.id ORDER BY updated DESC,id').all();
-  for(const p of projects){
-    p.category=p.category||(p.location?'独立项目':'构思');
-    p.exists=p.location?folder(p.location):null;
-    p.local=version(p.location);
-    p.plans=db.prepare('SELECT * FROM plans WHERE project=? ORDER BY done,id DESC').all(p.id);
-    p.history=db.prepare('SELECT * FROM versions WHERE project=? ORDER BY rowid DESC LIMIT 60').all(p.id);
-    p.release=p.history.find(v=>v.github && v.github===p.github)?.version;
+  if (!raw) return { hasReadme: false, readmeFile: foundName, readmeSummary: '', readmeFull: '' };
+
+  const readmeFull = raw.slice(0, 12000);
+  // 提取干净可读的项目概述：剔除徽章 HTML、纯图片行、mermaid 图表和首行重复大标题
+  let cleaned = raw
+    .replace(/```mermaid[\s\S]*?```/gi, '')
+    .replace(/<p[^>]*>[\s\S]*?<\/p>/gi, (m) => (/<img\b/i.test(m) ? '' : m))
+    .replace(/^\s*!\[[^\]]*\]\([^)]+\)\s*$/gm, '')
+    .replace(/^\s*\[!\[[^\]]*\]\([^)]+\)\]\([^)]+\)\s*$/gm, '')
+    .replace(/<[^>]+>/g, '')
+    .trim();
+
+  const lines = cleaned.split('\n');
+  if (lines.length && /^#\s+/.test(lines[0])) lines.shift();
+
+  const outLines = [];
+  let sectionCount = 0;
+  let charCount = 0;
+  let inFence = false;
+  for (const line of lines) {
+    if (/^```/.test(line.trim())) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    if (/^#{2,6}\s+/.test(line)) {
+      sectionCount++;
+      if (sectionCount > 1 && charCount >= 160) break;
+      if (sectionCount > 2) break;
+      continue;
+    }
+    const t = line.trim();
+    if (!t) {
+      if (outLines.length && outLines[outLines.length - 1] !== '') outLines.push('');
+      continue;
+    }
+    outLines.push(t);
+    charCount += t.length;
+    if (charCount >= 900) break;
   }
-  return {projects,candidates:discover(projects)};
+  const readmeSummary = outLines.join('\n').trim().slice(0, 1200);
+  return { hasReadme: true, readmeFile: foundName, readmeSummary: readmeSummary || readmeFull.slice(0, 600), readmeFull };
 }
-function inspect(){
-  for(const p of db.prepare('SELECT * FROM projects').all()){
-    record(p,'登记',p.version);
-    record(p,'本地',version(p.location));
+
+function inspectFolder(targetDir) {
+  const raw = String(targetDir || '').trim().replace(/^["']|["']$/g, '');
+  if (!folder(raw)) throw Error('所选路径不存在或不是有效的本地文件夹');
+  const location = path.resolve(raw);
+  const title = path.basename(location) || location;
+  const git = readGitMeta(location);
+  const ver = version(location);
+  const readme = extractReadme(location);
+  const existing = db.prepare('SELECT id, title FROM projects WHERE lower(location) = lower(?)').get(location);
+  return {
+    location,
+    title,
+    version: ver,
+    github: git.github,
+    published: git.published,
+    hasGit: git.hasGit,
+    branch: git.branch,
+    headSha: git.headSha,
+    headDate: git.headDate,
+    headSubject: git.headSubject,
+    latestTag: git.latestTag,
+    body: readme.readmeSummary,
+    hasReadme: readme.hasReadme,
+    readmeFile: readme.readmeFile,
+    readmeFull: readme.readmeFull,
+    existingId: existing?.id || null,
+    existingTitle: existing?.title || null,
+  };
+}
+
+/** 调用 Windows 原生文件夹/文件选择框（置顶前端，避免藏在浏览器背后） */
+async function pickNativeDialog({ mode = 'folder', title = '选择本地文件夹', initialDir = '' } = {}) {
+  if (process.platform !== 'win32' || process.env.ZIAN_NO_DIALOG) {
+    throw Error('当前环境不支持原生文件对话框，请直接粘贴本地路径');
+  }
+  const startDir = folder(initialDir) ? path.resolve(initialDir) : '';
+  const safeTitle = String(title).replace(/'/g, "''");
+  const safeDir = startDir.replace(/'/g, "''");
+  let script;
+  if (mode === 'mdFiles') {
+    script = [
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$owner = New-Object System.Windows.Forms.Form',
+      '$owner.TopMost = $true',
+      '$owner.ShowInTaskbar = $false',
+      '$owner.Opacity = 0',
+      '$owner.Width = 1; $owner.Height = 1',
+      '$owner.StartPosition = "CenterScreen"',
+      '$owner.Show(); $owner.Activate()',
+      '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
+      `$dlg.Title = '${safeTitle}'`,
+      '$dlg.Filter = "Markdown 文档 (*.md)|*.md|所有文件 (*.*)|*.*"',
+      '$dlg.Multiselect = $true',
+      safeDir ? `$dlg.InitialDirectory = '${safeDir}'` : '',
+      '$res = $dlg.ShowDialog($owner)',
+      '$owner.Close(); $owner.Dispose()',
+      'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $dlg.FileNames | ConvertTo-Json -Compress } else { "[]" }',
+    ].filter(Boolean).join('; ');
+  } else {
+    // 使用 OpenFileDialog 伪装或现代 FolderBrowserDialog（Win10/11 下 AutoUpgradeEnabled=true 即现代资源管理器地址栏样式）
+    script = [
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$owner = New-Object System.Windows.Forms.Form',
+      '$owner.TopMost = $true',
+      '$owner.ShowInTaskbar = $false',
+      '$owner.Opacity = 0',
+      '$owner.Width = 1; $owner.Height = 1',
+      '$owner.StartPosition = "CenterScreen"',
+      '$owner.Show(); $owner.Activate()',
+      '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
+      `$dlg.Description = '${safeTitle}'`,
+      '$dlg.UseDescriptionForTitle = $true',
+      '$dlg.ShowNewFolderButton = $true',
+      safeDir ? `$dlg.SelectedPath = '${safeDir}'` : '',
+      '$res = $dlg.ShowDialog($owner)',
+      '$owner.Close(); $owner.Dispose()',
+      'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath }',
+    ].filter(Boolean).join('; ');
+  }
+  const { stdout } = await runAsync('powershell.exe', ['-NoProfile', '-Sta', '-Command', script], {
+    windowsHide: true,
+    timeout: 180000,
+  });
+  const out = String(stdout || '').trim();
+  if (mode === 'mdFiles') {
+    let files = [];
+    try {
+      const parsed = JSON.parse(out || '[]');
+      files = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
+    } catch { files = []; }
+    return { cancelled: files.length === 0, files };
+  }
+  return { cancelled: !out, path: out };
+}
+
+function record(p, source, value, github = '') {
+  if (!value) return;
+  const last = db.prepare('SELECT version FROM versions WHERE project=? AND source=? AND github=? ORDER BY rowid DESC LIMIT 1').get(p.id, source, github);
+  if (last?.version !== value) db.prepare('INSERT INTO versions VALUES(?,?,?,?,?)').run(p.id, source, value, Date.now(), github);
+}
+
+/** 提取主版本号用于跨渠道差异判断（如 "0.3.0 (0614185)" vs "v0.3.0" 视为同一主版本） */
+function baseVer(v) {
+  if (!v) return '';
+  const s = String(v).trim().replace(/^v/i, '');
+  const sem = s.match(/^(\d+\.\d+(?:\.\d+)?(?:-[\w.]+)?)\b/);
+  return sem ? sem[1] : s;
+}
+
+function getGithubConfig() {
+  let owner = store.getSettingString('github.owner', '');
+  if (!owner) {
+    const sample = db.prepare("SELECT github FROM projects WHERE github LIKE 'https://github.com/%/%' LIMIT 1").get();
+    owner = sample?.github?.match(/^https:\/\/github\.com\/([\w.-]+)\//)?.[1] || '';
+  }
+  const token = store.getSettingString('githubToken', '');
+  const defaultVisibility = store.getSettingString('github.defaultVisibility', 'private') === 'public' ? 'public' : 'private';
+  return {
+    owner,
+    tokenSet: Boolean(token),
+    tokenMask: token && token.length >= 8 ? `${token.slice(0, 4)}••••${token.slice(-4)}` : (token ? '已配置' : ''),
+    defaultVisibility,
+  };
+}
+
+function list() {
+  const projects = db.prepare('SELECT p.*,i.deployment,i.sync,i.status,i.category FROM projects p LEFT JOIN inventory i ON i.project=p.id ORDER BY updated DESC,id').all();
+  for (const p of projects) {
+    p.category = p.category || (p.location ? '独立项目' : '构思');
+    p.published = p.github ? '已发布' : (p.published === '已发布' ? '已发布' : '未发布');
+    p.exists = p.location ? folder(p.location) : null;
+    p.hasGit = p.location ? hasOwnGit(p.location) : false;
+    p.local = version(p.location);
+    p.plans = db.prepare('SELECT * FROM plans WHERE project=? ORDER BY done,id DESC').all(p.id);
+    p.pendingPlans = p.plans.filter((x) => !x.done).length;
+    p.history = db.prepare('SELECT * FROM versions WHERE project=? ORDER BY rowid DESC LIMIT 60').all(p.id);
+    p.release = p.history.find((v) => v.github && v.github === p.github)?.version;
+    const distinctVers = new Set([p.local, p.version, p.release].filter(Boolean).map(baseVer));
+    p.versionDiff = distinctVers.size > 1;
+  }
+  return { projects, candidates: [], githubConfig: getGithubConfig() };
+}
+
+function inspect() {
+  for (const p of db.prepare('SELECT * FROM projects').all()) {
+    record(p, '登记', p.version);
+    record(p, '本地', version(p.location));
   }
 }
+
 let running;
-async function synchronize(){
-  if(running) return running;
-  running=(async()=>{
+async function synchronize() {
+  if (running) return running;
+  running = (async () => {
     inspect();
-    for(const p of db.prepare("SELECT * FROM projects WHERE github LIKE 'https://github.com/%'").all()){
-      const repo=p.github.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/?$/)?.[1];
-      if(!repo||repo.split('/').some(s=>/^\.+$/.test(s))) continue;
-      let status='暂未核实，保留上次结果',release;
-      try{
-        const base='https://api.github.com/repos/'+repo;
-        // An unauthenticated release list also confirms public access, even if empty.
-        const data=await require('./network').json(base+'/releases?per_page=10');
-        if(!Array.isArray(data)) throw Error();
-        release=data.find(r=>!r.draft&&!r.prerelease)?.tag_name;
-        status=release?'已核实公开仓库':'已公开，近期无正式版';
-      }catch(err){
-        if(/\b(403|429)\b/.test(err.stderr||'')) status='GitHub 访问受限，稍后重试';
+    const token = store.getSettingString('githubToken', '');
+    for (const p of db.prepare("SELECT * FROM projects WHERE github LIKE 'https://github.com/%'").all()) {
+      const repo = p.github.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/?$/)?.[1];
+      if (!repo || repo.split('/').some((s) => /^\.+$/.test(s))) continue;
+      let status = '暂未连通，保留上次记录', release;
+      try {
+        const data = await githubApiRequest('GET', `/repos/${repo}/releases?per_page=10`, null, token);
+        if (!Array.isArray(data)) throw Error('非预期响应');
+        release = data.find((r) => !r.draft && !r.prerelease)?.tag_name;
+        if (!release) {
+          const repoMeta = await githubApiRequest('GET', `/repos/${repo}`, null, token).catch(() => null);
+          status = repoMeta?.private ? '已关联私有仓库' : '已发布仓库，暂无 Release 标签';
+        } else {
+          status = `远端 Release ${release}`;
+        }
+      } catch (err) {
+        if (/\b(404)\b/.test(err.message || '') && !token) status = '私有仓库或不存在（配置 Token 可核对私有仓）';
+        else if (/\b(403|429)\b/.test(err.message || '')) status = 'GitHub API 限流，稍后自动重试';
       }
-      if(!db.prepare('SELECT 1 FROM projects WHERE id=? AND github=?').get(p.id,p.github)) continue;
-      record(p,'GitHub',release,p.github);
-      db.prepare('INSERT INTO inventory(project,sync,status) VALUES(?,?,?) ON CONFLICT(project) DO UPDATE SET sync=excluded.sync,status=excluded.status').run(p.id,Date.now(),status);
+      if (!db.prepare('SELECT 1 FROM projects WHERE id=? AND github=?').get(p.id, p.github)) continue;
+      record(p, 'GitHub', release, p.github);
+      // 同步本地最新 Git 版本到登记版本（若为空）
+      const localV = version(p.location);
+      if (localV && !p.version) db.prepare('UPDATE projects SET version=? WHERE id=?').run(localV, p.id);
+      db.prepare('INSERT INTO inventory(project,sync,status) VALUES(?,?,?) ON CONFLICT(project) DO UPDATE SET sync=excluded.sync,status=excluded.status').run(p.id, Date.now(), status);
     }
-  })().finally(()=>{running=null;});
+  })().finally(() => { running = null; });
   return running;
 }
-function save(b){
-  if(b.action==='sync') return synchronize();
-  const title=String(b.title||'').trim();
-  const p=db.prepare('SELECT * FROM projects WHERE id=?').get(b.id||0);
-  if(b.action==='project' && title && ['已完成','未完成'].includes(b.stage)){
-    if(b.github && !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/.test(b.github)) throw Error('请填写 GitHub 仓库链接');
-    if(b.id && !p) throw Error('项目已移除');
-    const fields=[title,b.body||'',b.location||'',b.version||'',b.github||'',b.published||'待核实',b.stage,Date.now()];
-    if(p) db.prepare('UPDATE projects SET title=?,body=?,location=?,version=?,github=?,published=?,stage=?,updated=? WHERE id=?').run(...fields,p.id);
-    const id=p?.id||db.prepare('INSERT INTO projects VALUES(NULL,?,?,?,?,?,?,?,?)').run(...fields).lastInsertRowid;
-    db.prepare('INSERT INTO inventory(project,deployment) VALUES(?,?) ON CONFLICT(project) DO UPDATE SET deployment=excluded.deployment').run(id,b.deployment||'');
-    if(['独立项目','子模块','研究','构思'].includes(b.category)) db.prepare('UPDATE inventory SET category=? WHERE project=?').run(b.category,id);
-    if(p?.github!==fields[4]) db.prepare("UPDATE inventory SET sync=0,status='' WHERE project=?").run(id);
+
+/** 通过 curl.exe 调用 GitHub REST API（支持本机系统代理与可选 Token 鉴权） */
+async function githubApiRequest(method, apiPath, payload = null, token = '') {
+  const url = `https://api.github.com${apiPath}`;
+  const args = ['-q', '--globoff', '-sS', '--compressed', '-X', method, '-A', 'ZIAN-Ideas/0.4',
+    '-H', 'Accept: application/vnd.github+json',
+    '-H', 'X-GitHub-Api-Version: 2022-11-28',
+    '--max-time', '20', '-w', '\n%{http_code}'];
+  if (token) args.push('-H', `Authorization: Bearer ${token}`);
+  const localProxy = await network.proxy();
+  if (localProxy) args.push('--proxy', `http://${localProxy}`);
+  let tmpFile = '';
+  if (payload !== null) {
+    tmpFile = path.join(require('node:os').tmpdir(), `zian-gh-${process.pid}-${Date.now()}.json`);
+    fs.writeFileSync(tmpFile, JSON.stringify(payload), 'utf8');
+    args.push('-H', 'Content-Type: application/json', '--data-binary', `@${tmpFile}`);
+  }
+  args.push(url);
+  try {
+    const { stdout } = await runAsync('curl.exe', args, { windowsHide: true, timeout: 25000, maxBuffer: 8 * 1024 * 1024 });
+    const idx = stdout.lastIndexOf('\n');
+    const bodyText = idx >= 0 ? stdout.slice(0, idx) : stdout;
+    const code = Number(idx >= 0 ? stdout.slice(idx + 1).trim() : 0);
+    let data = null;
+    try { data = bodyText ? JSON.parse(bodyText) : null; } catch { data = { message: bodyText.slice(0, 200) }; }
+    if (code < 200 || code >= 300) {
+      const msg = data?.errors?.[0]?.message || data?.message || `HTTP ${code}`;
+      const err = new Error(`GitHub API (${code}): ${msg}`);
+      err.httpCode = code;
+      err.payload = data;
+      throw err;
+    }
+    return data;
+  } finally {
+    if (tmpFile) { try { fs.rmSync(tmpFile, { force: true }); } catch { /* ignore */ } }
+  }
+}
+
+const SENSITIVE_PATTERNS = [
+  /(^|[\\/])\.env(\.|$)/i,
+  /\.(db|sqlite|sqlite3|pem|key|pfx|p12)$/i,
+  /(^|[\\/])(id_rsa|id_ed25519|credentials\.json|secrets?\.(json|ya?ml))$/i,
+  /(^|[\\/])data[\\/].*\.(db|jsonl|log)$/i,
+];
+
+function detectPrivacyRisks(dir, relFiles) {
+  const warnings = [];
+  for (const rel of relFiles) {
+    const clean = rel.replace(/^["']|["']$/g, '');
+    if (SENSITIVE_PATTERNS.some((re) => re.test(clean))) {
+      warnings.push(`敏感或本地数据文件: ${clean}`);
+      continue;
+    }
+    try {
+      const st = fs.statSync(path.join(dir, clean));
+      if (st.isFile() && st.size > 45 * 1024 * 1024) {
+        warnings.push(`大文件 (${(st.size / 1048576).toFixed(1)} MB): ${clean}`);
+      }
+    } catch { /* ignore */ }
+    if (warnings.length >= 12) break;
+  }
+  return warnings;
+}
+
+function previewGitSync(projectId) {
+  const p = db.prepare('SELECT * FROM projects WHERE id=?').get(Number(projectId) || 0);
+  if (!p) throw Error('项目不存在');
+  if (!folder(p.location)) throw Error('该项目未绑定有效的本地文件夹，无法同步到 GitHub');
+  const dir = path.resolve(p.location);
+  const git = readGitMeta(dir);
+  const ghCfg = getGithubConfig();
+  const changedFiles = [];
+  let unpushedCommits = [];
+
+  if (git.hasGit) {
+    const statusRaw = gitSyncCmd(dir, ['status', '--porcelain', '-uall']);
+    if (statusRaw) {
+      for (const line of statusRaw.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        changedFiles.push({ status: line.slice(0, 2).trim() || '?', file: line.slice(3).trim() });
+      }
+    }
+    const upRaw = gitSyncCmd(dir, ['log', '@{u}..HEAD', '--oneline']);
+    if (upRaw) unpushedCommits = upRaw.split(/\r?\n/).filter(Boolean).slice(0, 20);
+  } else {
+    try {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (e.name === 'node_modules' || e.name === '.git') continue;
+        changedFiles.push({ status: '新', file: e.isDirectory() ? `${e.name}/` : e.name });
+      }
+    } catch { /* ignore */ }
+  }
+
+  const privacyWarnings = detectPrivacyRisks(dir, changedFiles.map((x) => x.file));
+  const remoteUrl = git.github || p.github || '';
+  const suggestedRepo = path.basename(dir).replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || `project-${p.id}`;
+  return {
+    id: p.id,
+    title: p.title,
+    location: dir,
+    hasGit: git.hasGit,
+    hasCommits: Boolean(git.headSha),
+    branch: git.branch || 'main',
+    headSha: git.headSha,
+    headSubject: git.headSubject,
+    remoteUrl,
+    suggestedRepo,
+    owner: ghCfg.owner,
+    tokenSet: ghCfg.tokenSet,
+    defaultVisibility: ghCfg.defaultVisibility,
+    hasGitignore: fs.existsSync(path.join(dir, '.gitignore')),
+    changedCount: changedFiles.length,
+    changedFiles: changedFiles.slice(0, 40),
+    unpushedCount: unpushedCommits.length,
+    unpushedCommits,
+    privacyWarnings,
+  };
+}
+
+async function runGit(dir, args, extraEnv = {}) {
+  try {
+    const { stdout, stderr } = await runAsync('git', ['-C', dir, ...args], {
+      windowsHide: true,
+      timeout: 120000,
+      maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, ...extraEnv },
+    });
+    return { stdout: String(stdout || '').trim(), stderr: String(stderr || '').trim() };
+  } catch (err) {
+    const detail = String(err.stderr || err.stdout || err.message || '').trim();
+    throw Error(detail.split(/\r?\n/).slice(-4).join(' ') || 'Git 命令执行失败');
+  }
+}
+
+async function syncProjectToGithub(b) {
+  const p = db.prepare('SELECT * FROM projects WHERE id=?').get(Number(b.id) || 0);
+  if (!p) throw Error('项目不存在');
+  if (!folder(p.location)) throw Error('本地项目文件夹不存在');
+  const dir = path.resolve(p.location);
+
+  // 1) 初始化独立 Git 仓库（绝不触碰父目录）
+  if (!hasOwnGit(dir)) {
+    if (!b.initGit) throw Error('该目录尚未初始化 Git 仓库，请勾选“自动初始化独立 Git 仓库”');
+    await runGit(dir, ['init', '-b', 'main']).catch(() => runGit(dir, ['init']));
+    if (b.ensureGitignore !== false && !fs.existsSync(path.join(dir, '.gitignore'))) {
+      fs.writeFileSync(
+        path.join(dir, '.gitignore'),
+        'node_modules/\n.env\n.env.*\n*.log\n__pycache__/\n.DS_Store\n.workbuddy/\ndata/*.db*\n',
+        'utf8'
+      );
+    }
+  }
+
+  // 2) 可选提交当前改动
+  const statusBefore = gitSyncCmd(dir, ['status', '--porcelain']);
+  if (b.commitChanges && statusBefore) {
+    const msg = String(b.commitMessage || 'chore: sync local project updates').trim() || 'chore: sync local project updates';
+    await runGit(dir, ['add', '-A']);
+    await runGit(dir, ['commit', '-m', msg]);
+  }
+
+  const headSha = gitSyncCmd(dir, ['rev-parse', '--short', 'HEAD']);
+  if (!headSha) {
+    throw Error('当前仓库还没有任何 Git 提交记录，请勾选“一并提交本地改动”并填写提交说明');
+  }
+  const branch = gitSyncCmd(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) || 'main';
+
+  // 3) 确定或自动创建远端 GitHub 仓库
+  const token = store.getSettingString('githubToken', '');
+  let gitMeta = readGitMeta(dir);
+  let targetGithub = normalizeGithubUrl(b.remoteUrl) || gitMeta.github || normalizeGithubUrl(p.github);
+  let visibilityLabel = '';
+
+  if (b.createRepo && !targetGithub) {
+    if (!token) throw Error('尚未配置 GitHub Token：请先在「GitHub 设置」中填入 Personal Access Token（需 repo 权限），或手动填写已有仓库链接');
+    const repoName = String(b.repoName || path.basename(dir)).trim();
+    if (!/^[\w.-]{1,100}$/.test(repoName)) throw Error('仓库名称仅支持字母、数字、点、下划线和连字符');
+    const isPrivate = b.visibility !== 'public';
+    visibilityLabel = isPrivate ? '（私有）' : '（公开）';
+    const desc = String(p.body || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    try {
+      const created = await githubApiRequest('POST', '/user/repos', {
+        name: repoName,
+        description: desc || undefined,
+        private: isPrivate,
+      }, token);
+      targetGithub = normalizeGithubUrl(created.html_url);
+      if (created.owner?.login) store.setSettingString('github.owner', created.owner.login);
+    } catch (err) {
+      if (err.httpCode === 422 && /already exists/i.test(err.message)) {
+        const me = await githubApiRequest('GET', '/user', null, token);
+        targetGithub = `https://github.com/${me.login}/${repoName}`;
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  if (!targetGithub) {
+    throw Error('未检测到关联的 GitHub 仓库：请选择“自动在 GitHub 创建仓库”或填写目标 GitHub 仓库地址');
+  }
+
+  // 配置 origin（只写入干净的 HTTPS URL，绝不把 Token 写入 .git/config）
+  const cleanCloneUrl = `${targetGithub}.git`;
+  const existingOrigin = gitSyncCmd(dir, ['remote', 'get-url', 'origin']);
+  if (!existingOrigin) {
+    await runGit(dir, ['remote', 'add', 'origin', cleanCloneUrl]);
+  } else if (normalizeGithubUrl(existingOrigin) !== targetGithub) {
+    await runGit(dir, ['remote', 'set-url', 'origin', cleanCloneUrl]);
+  }
+
+  // 4) 执行 git push（自动透传系统代理；若配置了 PAT 则走临时请求头鉴权，否则走本机 Git Credential Manager）
+  const pushArgs = [];
+  const localProxy = await network.proxy();
+  if (localProxy) pushArgs.push('-c', `http.proxy=http://${localProxy}`, '-c', `https.proxy=http://${localProxy}`);
+  const extraEnv = {};
+  if (token) {
+    const basic = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64');
+    pushArgs.push('-c', `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}`);
+    extraEnv.GIT_TERMINAL_PROMPT = '0';
+  }
+  pushArgs.push('push', '-u', 'origin', branch);
+  await runGit(dir, pushArgs, extraEnv);
+
+  // 5) 回写数据库版本、发布状态与同步记录
+  const newVer = version(dir) || p.version;
+  db.prepare('UPDATE projects SET github=?, published=?, version=?, updated=? WHERE id=?')
+    .run(targetGithub, '已发布', newVer, Date.now(), p.id);
+  const updatedProj = db.prepare('SELECT * FROM projects WHERE id=?').get(p.id);
+  record(updatedProj, '登记', newVer);
+  record(updatedProj, '本地', newVer);
+  const statusMsg = `已推送 ${branch}@${headSha}${visibilityLabel}`;
+  db.prepare('INSERT INTO inventory(project,sync,status) VALUES(?,?,?) ON CONFLICT(project) DO UPDATE SET sync=excluded.sync,status=excluded.status')
+    .run(p.id, Date.now(), statusMsg);
+
+  return {
+    github: targetGithub,
+    branch,
+    commit: headSha,
+    version: newVer,
+    status: statusMsg,
+  };
+}
+
+async function save(b) {
+  if (b.action === 'sync') return synchronize();
+  if (b.action === 'pickFolder') {
+    const picked = await pickNativeDialog({
+      mode: b.mode === 'mdFiles' ? 'mdFiles' : 'folder',
+      title: b.dialogTitle || '选择本地项目文件夹',
+      initialDir: b.initialDir || '',
+    });
+    if (picked.cancelled) return { cancelled: true };
+    if (b.mode === 'mdFiles') return { cancelled: false, files: picked.files };
+    if (b.inspect === false) return { cancelled: false, path: picked.path };
+    return { cancelled: false, path: picked.path, folderInfo: inspectFolder(picked.path) };
+  }
+  if (b.action === 'inspectFolder') {
+    return { folderInfo: inspectFolder(b.location) };
+  }
+  if (b.action === 'githubSettings') {
+    if (b.owner !== undefined) store.setSettingString('github.owner', String(b.owner || '').trim());
+    if (b.defaultVisibility !== undefined) {
+      store.setSettingString('github.defaultVisibility', b.defaultVisibility === 'public' ? 'public' : 'private');
+    }
+    if (b.clearToken) {
+      store.setSettingString('githubToken', '');
+    } else if (b.token && String(b.token).trim()) {
+      store.setSettingString('githubToken', String(b.token).trim());
+    }
+    return { githubConfig: getGithubConfig() };
+  }
+  if (b.action === 'githubTest') {
+    const token = String(b.token || '').trim() || store.getSettingString('githubToken', '');
+    if (!token) throw Error('请先输入 GitHub Personal Access Token 再测试');
+    const me = await githubApiRequest('GET', '/user', null, token);
+    if (me?.login && !store.getSettingString('github.owner', '')) {
+      store.setSettingString('github.owner', me.login);
+    }
+    return {
+      login: me.login,
+      name: me.name || me.login,
+      publicRepos: me.public_repos ?? 0,
+      privateRepos: me.total_private_repos ?? 0,
+    };
+  }
+  if (b.action === 'gitPreview') {
+    return { preview: previewGitSync(b.id) };
+  }
+  if (b.action === 'gitSync') {
+    return { syncResult: await syncProjectToGithub(b) };
+  }
+  if (b.action === 'batchProjects') {
+    const ids = Array.isArray(b.ids) ? b.ids.map(Number).filter(Number.isFinite) : [];
+    if (!ids.length) throw Error('请先选择要操作的项目');
+    if (b.op === 'remove') {
+      const snapshot = [];
+      db.exec('BEGIN');
+      try {
+        for (const id of ids) {
+          const row = db.prepare('SELECT * FROM projects WHERE id=?').get(id);
+          if (!row) continue;
+          const inv = db.prepare('SELECT * FROM inventory WHERE project=?').get(id);
+          const pl = db.prepare('SELECT * FROM plans WHERE project=?').all(id);
+          const vr = db.prepare('SELECT * FROM versions WHERE project=?').all(id);
+          snapshot.push({ row, inv, plans: pl, versions: vr });
+          db.prepare('DELETE FROM projects WHERE id=?').run(id);
+        }
+        db.exec('COMMIT');
+      } catch (e) { db.exec('ROLLBACK'); throw e; }
+      return { removed: snapshot.length, snapshot };
+    }
+    if (b.op === 'refreshLocal') {
+      let updatedCount = 0;
+      for (const id of ids) {
+        const row = db.prepare('SELECT * FROM projects WHERE id=?').get(id);
+        if (!row || !folder(row.location)) continue;
+        const info = inspectFolder(row.location);
+        const nextVer = info.version || row.version;
+        const nextGh = row.github || info.github;
+        const nextPub = nextGh ? '已发布' : '未发布';
+        const nextBody = row.body && row.body.trim() ? row.body : (info.body || '');
+        db.prepare('UPDATE projects SET version=?, github=?, published=?, body=?, updated=? WHERE id=?')
+          .run(nextVer, nextGh, nextPub, nextBody, Date.now(), id);
+        updatedCount++;
+      }
+      inspect();
+      return { refreshed: updatedCount };
+    }
+    if (b.op === 'gitPush') {
+      const results = [];
+      for (const id of ids) {
+        const row = db.prepare('SELECT * FROM projects WHERE id=?').get(id);
+        if (!row) continue;
+        try {
+          const r = await syncProjectToGithub({ id, commitChanges: false, createRepo: false });
+          results.push({ id, title: row.title, ok: true, detail: r.status });
+        } catch (err) {
+          results.push({ id, title: row.title, ok: false, detail: err.message });
+        }
+      }
+      return { results };
+    }
+    throw Error('未知的批量操作');
+  }
+  if (b.action === 'restoreProjects' && Array.isArray(b.snapshot)) {
+    let restored = 0;
+    db.exec('BEGIN');
+    try {
+      for (const item of b.snapshot) {
+        const r = item.row;
+        if (!r || !r.title) continue;
+        const info = db.prepare('INSERT INTO projects(title,body,location,version,github,published,stage,updated) VALUES(?,?,?,?,?,?,?,?)')
+          .run(r.title, r.body || '', r.location || '', r.version || '', r.github || '', r.published || '未发布', r.stage || '未完成', Date.now());
+        const newId = info.lastInsertRowid;
+        if (item.inv) {
+          db.prepare('INSERT INTO inventory(project,deployment,sync,status,category) VALUES(?,?,?,?,?)')
+            .run(newId, item.inv.deployment || '', item.inv.sync || 0, item.inv.status || '', item.inv.category || '独立项目');
+        }
+        for (const pl of item.plans || []) {
+          db.prepare('INSERT INTO plans(project,body,done,stamp) VALUES(?,?,?,?)').run(newId, pl.body, pl.done || 0, pl.stamp || Date.now());
+        }
+        for (const vr of item.versions || []) {
+          db.prepare('INSERT INTO versions(project,source,version,stamp,github) VALUES(?,?,?,?,?)').run(newId, vr.source, vr.version, vr.stamp, vr.github || '');
+        }
+        restored++;
+      }
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    return { restored };
+  }
+
+  const title = String(b.title || '').trim();
+  const p = db.prepare('SELECT * FROM projects WHERE id=?').get(b.id || 0);
+  if (b.action === 'project') {
+    const loc = String(b.location || '').trim().replace(/^["']|["']$/g, '');
+    const autoInfo = (!p && folder(loc)) ? inspectFolder(loc) : null;
+    const finalTitle = title || autoInfo?.title || '';
+    if (!finalTitle) throw Error('项目名称不能为空');
+    const cleanGh = b.github ? normalizeGithubUrl(b.github) : (autoInfo?.github || '');
+    if (b.github && !cleanGh) throw Error('请填写合法的 GitHub 仓库链接（如 https://github.com/用户名/仓库名）');
+    if (b.id && !p) throw Error('项目已移除');
+
+    const finalBody = b.body !== undefined && String(b.body) !== '' ? String(b.body) : (b.body === '' && p ? '' : (autoInfo?.body || ''));
+    const finalVer = String(b.version || '').trim() || autoInfo?.version || (loc ? version(loc) : '');
+    const finalPublished = cleanGh ? '已发布' : (b.published === '已发布' ? '已发布' : '未发布');
+    const finalStage = ['已完成', '未完成'].includes(b.stage) ? b.stage : (p?.stage || '未完成');
+    const fields = [finalTitle, finalBody, loc ? path.resolve(loc) : '', finalVer, cleanGh, finalPublished, finalStage, Date.now()];
+
+    if (p) db.prepare('UPDATE projects SET title=?,body=?,location=?,version=?,github=?,published=?,stage=?,updated=? WHERE id=?').run(...fields, p.id);
+    const id = p?.id || db.prepare('INSERT INTO projects VALUES(NULL,?,?,?,?,?,?,?,?)').run(...fields).lastInsertRowid;
+    const deployVal = b.deployment !== undefined ? String(b.deployment || '').trim() : (db.prepare('SELECT deployment FROM inventory WHERE project=?').get(id)?.deployment || '');
+    db.prepare('INSERT INTO inventory(project,deployment) VALUES(?,?) ON CONFLICT(project) DO UPDATE SET deployment=excluded.deployment').run(id, deployVal);
+    const cat = ['独立项目', '子模块', '研究', '构思'].includes(b.category) ? b.category : (p ? undefined : '独立项目');
+    if (cat) db.prepare('UPDATE inventory SET category=? WHERE project=?').run(cat, id);
+    if (p && p.github !== fields[4]) db.prepare("UPDATE inventory SET sync=0,status='' WHERE project=?").run(id);
     inspect();
+    return { id };
+  }
+  if (!p) throw Error('项目不存在');
+  if (b.action === 'removeProject') return db.prepare('DELETE FROM projects WHERE id=?').run(p.id);
+  if (b.action === 'open' && folder(p.location)) {
+    execFile('explorer.exe', [path.resolve(p.location)], { windowsHide: true }, () => {});
     return;
   }
-  if(!p) throw Error('项目不存在');
-  if(b.action==='removeProject') return db.prepare('DELETE FROM projects WHERE id=?').run(p.id);
-  if(b.action==='open' && folder(p.location)){
-    execFile('explorer.exe',[path.resolve(p.location)],{windowsHide:true},()=>{});
-    return;
-  }
-  if(b.action==='plan' && b.body?.trim()) return db.prepare('INSERT INTO plans(project,body,stamp) VALUES(?,?,?)').run(p.id,b.body.trim(),Date.now());
-  if(b.action==='finish') return db.prepare('UPDATE plans SET done=1-done WHERE id=? AND project=?').run(b.plan,p.id);
+  if (b.action === 'plan' && b.body?.trim()) return db.prepare('INSERT INTO plans(project,body,stamp) VALUES(?,?,?)').run(p.id, b.body.trim(), Date.now());
+  if (b.action === 'finish') return db.prepare('UPDATE plans SET done=1-done WHERE id=? AND project=?').run(b.plan, p.id);
+  if (b.action === 'removePlan') return db.prepare('DELETE FROM plans WHERE id=? AND project=?').run(b.plan, p.id);
   throw Error('请检查输入或路径');
 }
-function start(){
+
+function start() {
   inspect();
-  setInterval(inspect,300000).unref();
-  const check=()=>{
-    if(db.prepare("SELECT 1 FROM projects p LEFT JOIN inventory i ON p.id=i.project WHERE p.github<>'' AND coalesce(sync,0)<? - CASE WHEN i.status LIKE '已%' THEN 86400000 ELSE 3600000 END").get(Date.now()))
-      synchronize().catch(()=>console.warn('版本同步暂不可用'));
+  setInterval(inspect, 300000).unref();
+  const check = () => {
+    if (db.prepare("SELECT 1 FROM projects p LEFT JOIN inventory i ON p.id=i.project WHERE p.github<>'' AND coalesce(sync,0)<? - CASE WHEN i.status LIKE '已%' OR i.status LIKE '远端%' THEN 86400000 ELSE 3600000 END").get(Date.now())) {
+      synchronize().catch(() => console.warn('版本核对暂不可用'));
+    }
   };
   check();
-  setInterval(check,3600000).unref();
+  setInterval(check, 3600000).unref();
 }
-module.exports={save,list,start,inspect};
+
+module.exports = { save, list, start, inspect, inspectFolder, getGithubConfig, folder };

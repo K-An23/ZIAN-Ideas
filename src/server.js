@@ -203,8 +203,9 @@ async function handleApi(req, res, url) {
     if (method === 'GET') return json(res,200,desk.state());
     if (method !== 'POST') return error(res,405,'方法不支持');
     try {
-      await desk.save(await readBody(req));
-      return json(res,200,{ok:true});
+      const out = await desk.save(await readBody(req));
+      const extra = out && typeof out === 'object' && !('changes' in out && 'lastInsertRowid' in out) ? out : {};
+      return json(res,200,{ok:true,...extra});
     } catch (err) {return error(res,400,err.message);}
   }
   // ---- system
@@ -344,24 +345,36 @@ async function handleApi(req, res, url) {
       q: url.searchParams.get('q') || undefined,
       tag: url.searchParams.get('tag') || undefined,
     });
+    let obsMap = new Map();
+    try {
+      const rows = store.db.prepare('SELECT idea, filepath, synced_at FROM idea_obsidian').all();
+      obsMap = new Map(rows.map((r) => [r.idea, r]));
+    } catch { /* table may not exist before desk init */ }
     return json(res, 200, {
-      ideas: ideas.map((i) => ({
-        ...i,
-        lastAttempt: (() => {
-          const [a] = store.listAttempts(i.id);
-          return a ? { id: a.id, seq: a.seq, status: a.status, finished_at: a.finished_at, conclusion: (a.conclusion || '').slice(0, 300) } : null;
-        })(),
-        openFailures: store.listFailures(i.id).length,
-      })),
+      obsidianDir: store.getSettingString('obsidian.dir', ''),
+      ideas: ideas.map((i) => {
+        const obs = obsMap.get(i.id);
+        return {
+          ...i,
+          obsidianPath: obs?.filepath || '',
+          obsidianSyncedAt: obs?.synced_at || 0,
+          lastAttempt: (() => {
+            const [a] = store.listAttempts(i.id);
+            return a ? { id: a.id, seq: a.seq, status: a.status, finished_at: a.finished_at, conclusion: (a.conclusion || '').slice(0, 300) } : null;
+          })(),
+          openFailures: store.listFailures(i.id).length,
+        };
+      }),
     });
   }
   if (p === '/api/ideas' && method === 'POST') {
     const body = await readBody(req);
     if (!body.title || !String(body.title).trim()) return error(res, 400, 'title 必填');
+    if (!body.tags || !String(body.tags).trim()) return error(res, 400, '请至少记录一个标签');
     return json(res, 201, store.createIdea({
       title: String(body.title).trim(),
       body: body.body || '',
-      tags: body.tags || '',
+      tags: String(body.tags).trim(),
       priority: body.priority,
     }));
   }

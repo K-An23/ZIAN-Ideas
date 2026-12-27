@@ -20,14 +20,88 @@ const wait=async()=>{
 (async()=>{
   desk.save({action:'settings',clock:'09:00',ai:false});
   const p={action:'project',stage:'已完成',title:'测试',location:dir,version:'1.0'};
-  desk.save(p);
-  desk.save({...p,id:1,version:'2.0'});
-  desk.save({action:'plan',id:1,body:'demo'});
-  desk.save({action:'finish',id:1,plan:1});
+  await desk.save(p);
+  await desk.save({...p,id:1,version:'2.0'});
+  await desk.save({action:'plan',id:1,body:'demo'});
+  await desk.save({action:'finish',id:1,plan:1});
   assert.equal(desk.state().projects[0].plans[0].done,1);
   assert.equal(desk.state().projects[0].history.length,2);
-  desk.save({action:'removeProject',id:1});
+  assert.deepEqual(desk.state().candidates,[]);
+  await desk.save({action:'removeProject',id:1});
   assert.equal(db.prepare('SELECT count(*) n FROM plans').get().n,0);
+
+  // 本地文件夹一键导入（自动读取文件夹名、README、独立 Git 最新版本与 GitHub 远端）
+  const sampleProj=path.join(dir,'MyLocalTool');
+  fs.mkdirSync(sampleProj,{recursive:true});
+  fs.writeFileSync(path.join(sampleProj,'README.md'),'# MyLocalTool\n\n这是一个纯本地优先维护的项目检索工具。\n\n## 安装\n运行 start.cmd','utf8');
+  fs.writeFileSync(path.join(sampleProj,'.env'),'SECRET=123','utf8');
+  const {execFileSync}=require('node:child_process');
+  execFileSync('git',['-C',sampleProj,'init'],{stdio:'ignore'});
+  execFileSync('git',['-C',sampleProj,'config','user.email','test@users.noreply.github.com'],{stdio:'ignore'});
+  execFileSync('git',['-C',sampleProj,'config','user.name','Test'],{stdio:'ignore'});
+  execFileSync('git',['-C',sampleProj,'add','README.md'],{stdio:'ignore'});
+  execFileSync('git',['-C',sampleProj,'commit','-m','feat: init'],{stdio:'ignore'});
+  execFileSync('git',['-C',sampleProj,'tag','v0.4.2'],{stdio:'ignore'});
+  execFileSync('git',['-C',sampleProj,'remote','add','origin','https://github.com/K-An23/MyLocalTool.git'],{stdio:'ignore'});
+
+  const inspected=(await desk.save({action:'inspectFolder',location:sampleProj})).folderInfo;
+  assert.equal(inspected.title,'MyLocalTool');
+  assert.equal(inspected.version,'v0.4.2');
+  assert.equal(inspected.github,'https://github.com/K-An23/MyLocalTool');
+  assert.equal(inspected.published,'已发布');
+  assert(inspected.body.includes('纯本地优先维护'));
+
+  const imported=await desk.save({action:'project',location:sampleProj});
+  const projRow=desk.state().projects.find(x=>x.id===imported.id);
+  assert.equal(projRow.title,'MyLocalTool');
+  assert.equal(projRow.version,'v0.4.2');
+  assert.equal(projRow.published,'已发布');
+
+  // Git 同步预检与隐私文件告警（识别 .env）
+  const prev=(await desk.save({action:'gitPreview',id:imported.id})).preview;
+  assert.equal(prev.hasGit,true);
+  assert(prev.privacyWarnings.some(w=>w.includes('.env')));
+
+  // 项目批量移除与一键撤销恢复
+  const rmBatch=await desk.save({action:'batchProjects',op:'remove',ids:[imported.id]});
+  assert.equal(rmBatch.removed,1);
+  assert.equal(desk.state().projects.length,0);
+  await desk.save({action:'restoreProjects',snapshot:rmBatch.snapshot});
+  assert.equal(desk.state().projects.length,1);
+  await desk.save({action:'removeProject',id:desk.state().projects[0].id});
+
+  // Obsidian Markdown 双向导入导出与批量标签管理
+  const obsVault=path.join(dir,'ObsidianIdeas');
+  fs.mkdirSync(obsVault,{recursive:true});
+  fs.writeFileSync(path.join(obsVault,'本地代码检索构思.md'),'---\ntags:\n  - 待开发构思\n  - 检索\n---\n\n## 核心思路\n- [ ] 支持本地 AST 与 README 联合检索\n','utf8');
+  const scanned=await desk.save({action:'obsidianScan',dir:obsVault});
+  assert.equal(scanned.files.length,1);
+  assert.deepEqual(scanned.files[0].tags,['待开发构思','检索']);
+  const impRes=await desk.save({action:'obsidianImport',files:[scanned.files[0].filepath],defaultTag:'日常灵感'});
+  assert.equal(impRes.imported,1);
+  const storeMod=require('../src/store');
+  const allIdeas=storeMod.listIdeas();
+  assert.equal(allIdeas.length,1);
+  assert.equal(allIdeas[0].title,'本地代码检索构思');
+  assert.equal(allIdeas[0].tags,'待开发构思, 检索');
+
+  await desk.save({action:'batchIdeas',op:'addTag',ids:[allIdeas[0].id],tags:'重点项目'});
+  assert(storeMod.getIdea(allIdeas[0].id).tags.includes('重点项目'));
+  const expRes=await desk.save({action:'obsidianExport',ids:[allIdeas[0].id],dir:obsVault,subdir:'导出验证'});
+  assert.equal(expRes.exported,1);
+  assert(fs.readFileSync(expRes.files[0].filepath,'utf8').includes('重点项目'));
+  const rmIdeas=await desk.save({action:'batchIdeas',op:'remove',ids:[allIdeas[0].id]});
+  assert.equal(storeMod.listIdeas().length,0);
+  await desk.save({action:'restoreIdeas',snapshot:rmIdeas.snapshot});
+  assert.equal(storeMod.listIdeas().length,1);
+
+  // Markdown 扩展语法验证（待办复选框、Obsidian 双链、Callout）
+  const mdSrc=fs.readFileSync(path.join(__dirname,'..','public','markdown.js'),'utf8');
+  const g={};
+  new Function('window','globalThis',mdSrc)(g,g);
+  const rendered=g.ZianMarkdown.renderMarkdown('- [ ] 待开发\n- [x] 已完成\n\n> [!IDEA] 构思\n> 见 [[本地检索]] 与 ==重点==');
+  assert(rendered.includes('md-task') && rendered.includes('is-done'));
+  assert(rendered.includes('md-callout-idea') && rendered.includes('md-wikilink') && rendered.includes('md-mark'));
   assert.equal(feeds.canonical('https://example.org/a/?utm_medium=x#s'),'https://example.org/a');
   assert(feeds.relevant('Node.js','Node.js release'));
   assert(!feeds.relevant('uv','SUV driver'));
@@ -63,7 +137,7 @@ const wait=async()=>{
   };
   let entries=['old'];
   net.text=async()=>'<feed>'+entries.map(tag=>'<entry><title>'+tag+'</title><link href="'+t.link+'/releases/tag/'+tag+'"/></entry>').join('')+'</feed>';
-  const check=async()=>{desk.save({action:'check',id:1});await wait();};
+  const check=async()=>{await desk.save({action:'check',id:1});await wait();};
   await check();
   assert.equal(desk.state().topics[0].baseline,1);
   assert.equal(desk.state().topics[0].progress['论文'].tries,1);
@@ -77,7 +151,7 @@ const wait=async()=>{
   await check();
   await check();
   assert.equal(desk.state().bulletins.length,2);
-  desk.save({action:'rate',report:1,url:JSON.parse(desk.state().bulletins[1].refs)[0].url,useful:false});
+  await desk.save({action:'rate',report:1,url:JSON.parse(desk.state().bulletins[1].refs)[0].url,useful:false});
   assert.equal(desk.state().reports[0].votes.bad,1);
   const endMs=Date.now(),startMs=endMs-168*3600000,bootMs=endMs-5000;
   db.prepare('UPDATE trials SET begin=?,finish=?').run(startMs,endMs);
@@ -98,7 +172,7 @@ const wait=async()=>{
   fs.unlinkSync(report);
   assert(r.decision.includes('保持想法独立'));
   assert.equal(desk.state().topics[0].active,0);
-  desk.save({action:'removeTopic',id:1});
+  await desk.save({action:'removeTopic',id:1});
   assert.equal(desk.state().feedback.length,0);
   assert.equal(desk.state().reports.length,0);
   console.log('项目版本、清单、官方基线、匹配、去重、故障、反馈及到期判定通过');

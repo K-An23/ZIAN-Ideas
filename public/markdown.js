@@ -58,7 +58,12 @@
     s = s.replace(/(^|[\s(])(https?:\/\/[^\s<>"')]+)/g, (m, pre, url) =>
       `${pre}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
 
-    // 粗体 / 斜体 / 删除线
+    // Obsidian 双链 [[文档名]] 或 [[文档名|显示名]]
+    s = s.replace(/\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g, (_, target, alias) =>
+      `<span class="md-wikilink" data-wiki="${target.trim()}">${(alias || target).trim()}</span>`);
+
+    // 粗体 / 斜体 / 删除线 / 高亮
+    s = s.replace(/==([^=\n]+)==/g, '<mark class="md-mark">$1</mark>');
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
     s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
@@ -129,7 +134,7 @@
         i += 1; continue;
       }
 
-      // 引用
+      // 引用与 Obsidian Callout (> [!NOTE] 标题)
       if (/^\s*&gt;\s?/.test(line)) {
         flushPara(); closeLists();
         const quote = [];
@@ -137,7 +142,15 @@
           quote.push(lines[i].replace(/^\s*&gt;\s?/, ''));
           i += 1;
         }
-        out.push(`<blockquote class="md-quote">${renderInline(quote.join('\n')).replace(/\n/g, '<br />')}</blockquote>`);
+        const calloutM = quote[0] && quote[0].match(/^\[!([A-Za-z]+)\][+-]?\s*(.*)$/);
+        if (calloutM) {
+          const kind = calloutM[1].toLowerCase();
+          const cTitle = calloutM[2].trim() || calloutM[1].toUpperCase();
+          const rest = quote.slice(1).join('\n');
+          out.push(`<blockquote class="md-quote md-callout md-callout-${kind}"><div class="md-callout-title">${renderInline(cTitle)}</div>${rest ? `<div class="md-callout-body">${renderInline(rest).replace(/\n/g, '<br />')}</div>` : ''}</blockquote>`);
+        } else {
+          out.push(`<blockquote class="md-quote">${renderInline(quote.join('\n')).replace(/\n/g, '<br />')}</blockquote>`);
+        }
         continue;
       }
 
@@ -166,12 +179,18 @@
         i += 1; continue;
       }
 
-      // 无序列表
+      // 无序列表（含 GFM / Obsidian 待办复选框 - [ ] / - [x]）
       const ul = line.match(/^\s*[-*+]\s+(.*)$/);
       if (ul) {
         flushPara();
         if (listStack[listStack.length - 1] !== 'ul') { closeLists(); out.push('<ul class="md-list">'); listStack.push('ul'); }
-        out.push(`<li>${renderInline(ul[1])}</li>`);
+        const taskM = ul[1].match(/^\[([ xX])\]\s+(.*)$/);
+        if (taskM) {
+          const done = taskM[1].toLowerCase() === 'x';
+          out.push(`<li class="md-task${done ? ' is-done' : ''}"><span class="md-task-box${done ? ' is-done' : ''}" data-line="${i}">${done ? '☑' : '☐'}</span><span>${renderInline(taskM[2])}</span></li>`);
+        } else {
+          out.push(`<li>${renderInline(ul[1])}</li>`);
+        }
         i += 1; continue;
       }
 
