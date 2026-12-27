@@ -1765,10 +1765,7 @@ function render() {
       button(foot, `待办与版本 (${pendingN})`, () => plans(id), pendingN ? 'primary' : 'soft');
       if (item.exists) {
         button(foot, '☁️ 同步到 GitHub', () => openGitSyncModal(item), 'soft');
-        button(foot, '打开目录', async () => {
-          await action({ action: 'open', id }, false);
-          showBanner(`已在 Windows 资源管理器打开目录：${item.location}（若窗口未自动置顶，可点一下底部闪烁的资源管理器图标）`, 'ok');
-        }, 'soft');
+        button(foot, '打开目录', () => action({ action: 'open', id }, false), 'soft');
       }
       button(foot, '编辑', () => openProjectModal(item), 'ghost');
     } else if (page === 'ideas') {
