@@ -86,7 +86,16 @@ async function api(url, method = 'GET', body) {
 
 async function action(data, autoRefresh = true) {
   const out = await api('/api/desk', 'POST', data);
-  if (autoRefresh) await refresh();
+  if (out.deskState) {
+    state = { ...state, ...out.deskState };
+  }
+  if (autoRefresh) {
+    if (page === 'ideas' || !out.deskState) await refresh();
+    else {
+      el('error').textContent = '';
+      render();
+    }
+  }
   return out;
 }
 
@@ -1004,7 +1013,8 @@ function renderIdeaStudio(container) {
   const statsLeft = node(foot, 'span', '');
   const statsRight = node(foot, 'span', s.obsidianPath ? `已关联 Obsidian：${s.obsidianPath}` : '存储于本机 SQLite（随时可导出为 Obsidian .md）');
 
-  function updatePreviewAndStats() {
+  let previewRaf = 0;
+  function updatePreviewAndStats(immediate = false) {
     s.body = ta.value;
     const raw = s.body;
     const linesCount = raw ? raw.split('\n').length : 0;
@@ -1014,23 +1024,30 @@ function renderIdeaStudio(container) {
     statsLeft.textContent = `${charsCount} 字 · ${linesCount} 行` + (todosAll ? ` · 待办 ${todosDone}/${todosAll}` : '');
 
     if (s.mode !== 'edit') {
-      preview.innerHTML = raw.trim()
-        ? mdHtml(raw)
-        : '<p class="sub" style="margin-top:24px">右侧实时呈现 Markdown 排版预览…</p>';
-      // 允许在预览区直接点击切换 - [ ] / - [x] 复选框！
-      preview.querySelectorAll('.md-task-box').forEach((boxEl) => {
-        boxEl.onclick = () => {
-          const lineIdx = Number(boxEl.getAttribute('data-line'));
-          const srcLines = ta.value.split('\n');
-          // 兼容代码块抽离前后的行号定位：若精确行匹配则翻转，否则按第 K 个任务项匹配
-          if (Number.isFinite(lineIdx) && srcLines[lineIdx] && /\[[ xX]\]/.test(srcLines[lineIdx])) {
-            srcLines[lineIdx] = srcLines[lineIdx].replace(/\[([ xX])\]/, (_, c) => (c === ' ' ? '[x]' : '[ ]'));
-            ta.value = srcLines.join('\n');
-            markDirty();
-            updatePreviewAndStats();
-          }
-        };
-      });
+      const drawPreview = () => {
+        previewRaf = 0;
+        preview.innerHTML = raw.trim()
+          ? mdHtml(raw)
+          : '<p class="sub" style="margin-top:24px">右侧实时呈现 Markdown 排版预览…</p>';
+        preview.querySelectorAll('.md-task-box').forEach((boxEl) => {
+          boxEl.onclick = () => {
+            const lineIdx = Number(boxEl.getAttribute('data-line'));
+            const srcLines = ta.value.split('\n');
+            if (Number.isFinite(lineIdx) && srcLines[lineIdx] && /\[[ xX]\]/.test(srcLines[lineIdx])) {
+              srcLines[lineIdx] = srcLines[lineIdx].replace(/\[([ xX])\]/, (_, c) => (c === ' ' ? '[x]' : '[ ]'));
+              ta.value = srcLines.join('\n');
+              markDirty();
+              updatePreviewAndStats(true);
+            }
+          };
+        });
+      };
+      if (immediate) {
+        if (previewRaf) cancelAnimationFrame(previewRaf);
+        drawPreview();
+      } else if (!previewRaf) {
+        previewRaf = requestAnimationFrame(drawPreview);
+      }
     }
   }
 
@@ -1209,7 +1226,7 @@ function renderIdeaStudio(container) {
     }
   }
 
-  updatePreviewAndStats();
+  updatePreviewAndStats(true);
 }
 
 /* ========================= 热点追踪（保持原有七天验证与侧栏能力） ========================= */
@@ -1775,11 +1792,19 @@ function render() {
   }
 }
 
+let bootstrapped = false;
 async function refresh() {
   const ticket = ++generation;
-  const data = await api(page === 'ideas' ? '/api/ideas' : '/api/desk');
-  if (ticket !== generation) return;
-  state = data;
+  if (!bootstrapped) {
+    const [deskData, ideasData] = await Promise.all([api('/api/desk'), api('/api/ideas')]);
+    if (ticket !== generation) return;
+    state = { ...deskData, ...ideasData };
+    bootstrapped = true;
+  } else {
+    const data = await api(page === 'ideas' ? '/api/ideas' : '/api/desk');
+    if (ticket !== generation) return;
+    state = { ...state, ...data };
+  }
   el('error').textContent = '';
   render();
 }
@@ -1802,7 +1827,8 @@ async function route() {
   el('intro').textContent = pages[page][2];
   el('add').textContent = page === 'projects' ? '＋ 导入项目' : '＋ 新增' + pages[page][0];
   el('settings').hidden = page !== 'topics';
-  el('view').replaceChildren();
+  // 若本地已预加载状态，切页时 0ms 立即渲染，不清空屏幕闪烁，同时后台静默刷新最新数据
+  if (bootstrapped) render();
   try {
     await refresh();
     const topic = state.topics?.find((x) => x.id === Number(id));

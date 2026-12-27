@@ -203,9 +203,12 @@ async function handleApi(req, res, url) {
     if (method === 'GET') return json(res,200,desk.state());
     if (method !== 'POST') return error(res,405,'方法不支持');
     try {
-      const out = await desk.save(await readBody(req));
+      const body = await readBody(req);
+      const out = await desk.save(body);
       const extra = out && typeof out === 'object' && !('changes' in out && 'lastInsertRowid' in out) ? out : {};
-      return json(res,200,{ok:true,...extra});
+      const readOnlyActions = new Set(['pickFolder', 'inspectFolder', 'gitPreview', 'obsidianScan', 'githubTest', 'open', 'openObsidianFile']);
+      const nextState = readOnlyActions.has(body?.action) ? undefined : desk.state();
+      return json(res,200,{ok:true,...extra,...(nextState ? {deskState: nextState} : {})});
     } catch (err) {return error(res,400,err.message);}
   }
   // ---- system
