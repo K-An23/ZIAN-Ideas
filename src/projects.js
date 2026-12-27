@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFile, execFileSync, spawn } = require('node:child_process');
+const { execFile, execFileSync } = require('node:child_process');
 const { promisify } = require('node:util');
 const runAsync = promisify(execFile);
 const store = require('./store');
@@ -902,13 +902,18 @@ async function save(b) {
   if (b.action === 'removeProject') return db.prepare('DELETE FROM projects WHERE id=?').run(p.id);
   if (b.action === 'open' && folder(p.location)) {
     if (!process.env.ZIAN_NO_DIALOG) {
-      const child = spawn('explorer.exe', [path.resolve(p.location)], {
-        detached: true,
-        windowsHide: false,
-        stdio: 'ignore',
-      });
-      child.on('error', () => {});
-      child.unref();
+      try {
+        await runAsync('powershell.exe', [
+          '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+          '-File', path.join(__dirname, '..', 'bin', 'open-folder.ps1'),
+        ], {
+          windowsHide: true, timeout: 8500,
+          env: { ...process.env, ZIAN_OPEN_FOLDER: path.resolve(p.location) },
+        });
+      } catch {
+        await runAsync('explorer.exe', [path.resolve(p.location)], { timeout: 5000 })
+          .catch(e => { if (e.code !== 1) throw Error('无法打开项目目录'); });
+      }
     }
     return { opened: path.resolve(p.location) };
   }
