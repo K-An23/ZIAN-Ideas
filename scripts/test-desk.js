@@ -34,6 +34,23 @@ const wait=async()=>{
   assert.equal(await feeds.identify({title:'OpenAI Codex 发布',query:'Codex'}),'https://github.com/openai/codex');
   assert.equal(feeds.officialSource('https://news.example.org/post'),'');
   await assert.rejects(net.text('https://127.0.0.1/rss'));
+  let ghPages=0;
+  net.json=async()=>{
+    ghPages++;
+    const nowIso=new Date().toISOString();
+    const items=[
+      {full_name:'a/ollama-top',html_url:'https://github.com/a/ollama-top',description:'Ollama desktop agent',created_at:nowIso,stargazers_count:42},
+      ...Array.from({length:5},(_,i)=>({full_name:'b/ollama-doc-'+i,html_url:'https://github.com/b/ollama-doc-'+i,description:'A detailed Ollama workflow tool for local inference '+i,created_at:nowIso,stargazers_count:0})),
+      ...Array.from({length:94},(_,i)=>({full_name:'c/ollama-empty-'+i,html_url:'https://github.com/c/ollama-empty-'+i,description:'ollama',created_at:nowIso,stargazers_count:0})),
+    ];
+    return {total_count:450,incomplete_results:false,items};
+  };
+  const filtered=await feeds.collect('GitHub',{query:'Ollama'},Date.now()-3600000);
+  assert.equal(ghPages,1);
+  assert.equal(filtered.limited,false);
+  assert.equal(filtered.note,'已筛除零星简略新仓');
+  assert.equal(filtered.rows.length,6);
+  assert(filtered.rows[0].title.includes('★42'));
   watch.enroll();
   db.exec('DELETE FROM topics WHERE id<>1');
   const t=desk.state().topics[0];
@@ -52,21 +69,33 @@ const wait=async()=>{
   assert.equal(desk.state().topics[0].progress['论文'].tries,1);
   assert.equal(desk.state().bulletins.length,1);
   assert.equal(JSON.parse(desk.state().bulletins[0].refs).length,1);
-  entries.push('new');
+  entries.push('new','rc-deleted');
+  net.json=async u=>{
+    if(u.includes('/releases/tags/rc-deleted')){const e=Error('404');e.stderr='404';throw e;}
+    return [{html_url:url,published_at:new Date(now).toISOString()}];
+  };
   await check();
   await check();
   assert.equal(desk.state().bulletins.length,2);
   desk.save({action:'rate',report:1,url:JSON.parse(desk.state().bulletins[1].refs)[0].url,useful:false});
   assert.equal(desk.state().reports[0].votes.bad,1);
-  db.prepare('UPDATE trials SET finish=?').run(Date.now());
+  const endMs=Date.now(),startMs=endMs-168*3600000,bootMs=endMs-5000;
+  db.prepare('UPDATE trials SET begin=?,finish=?').run(startMs,endMs);
+  db.prepare('INSERT INTO metrics VALUES(?,?,?,?,?,?,?,?,?)').run(1,startMs+60000,'官方',1,100,1,'',null,null);
+  db.prepare('INSERT INTO metrics VALUES(?,?,?,?,?,?,?,?,?)').run(1,bootMs,'官方',1,100,1,'',null,null);
   await watch.tick();
   const r=desk.state().reports[0];
   assert.equal(r.ended,1);
-  const report=path.join(dir,'trial-'+r.begin+'.md');
-  assert(fs.readFileSync(report,'utf8').includes('\n## openai/codex'));
-  fs.unlinkSync(report);
   assert.equal(r.expected,1);
+  assert.equal(r.withdrawn.length,1);
   assert.equal(r.missed.length+r.unmatched.length,0);
+  assert(r.offlineCount>=1);
+  assert.equal(r.onlineCoverage,100);
+  const report=path.join(dir,'trial-'+r.begin+'.md');
+  assert(fs.readFileSync(report,'utf8').includes('上游撤回或仅标签'));
+  await desk.save({action:'reconcile',id:1});
+  assert(fs.existsSync(report));
+  fs.unlinkSync(report);
   assert(r.decision.includes('保持想法独立'));
   assert.equal(desk.state().topics[0].active,0);
   desk.save({action:'removeTopic',id:1});

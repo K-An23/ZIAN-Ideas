@@ -143,7 +143,7 @@ async function check(topic,manual) {
     const updates=[];
     for(const [i,result] of results.entries()){
       const data=result.value,name=names[i];
-      const detail=data?[data.fallback,data.rows.length+'/'+data.raw+' 条匹配',data.limited?'达到检索上限':''].filter(Boolean).join(' · '):'访问失败';
+      const detail=data?[data.fallback,data.note,data.rows.length+'/'+data.raw+' 条匹配',data.limited?'达到检索上限':''].filter(Boolean).join(' · '):'访问失败';
       watch.log(topic.id,name,!!data,now,data?.rows.length||0,detail,{},data?.finished);
       updates.push([name,now,!!data,detail]);
       if(data) rows.push(...data.rows);
@@ -192,6 +192,7 @@ function state(){
 }
 function save(b){
   if(b.action==='rate') return watch.rate(b);
+  if(b.action==='reconcile') return watch.reconcile(b.id||0);
   const title=String(b.title||'').trim();
   if(b.action==='settings' && /^([01]\d|2[0-3]):[0-5]\d$/.test(b.clock)){
     return db.prepare('UPDATE desk_settings SET clock=?,ai=?').run(b.clock,+!!b.ai);

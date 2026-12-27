@@ -78,15 +78,26 @@ function plans(id){
 }
 function trialReport(box,r){
   const section=node(box,'section','');
-  node(section,'h2',r.ended?'七天验收报告':'七天实测中');
+  const head=node(section,'div','','line');
+  node(head,'h2',r.ended?'七天验收报告':'七天实测中');
+  button(head,'复核对照与报告',async()=>{
+    await action({action:'reconcile',id:r.topic});
+    const next=state.topics.find(x=>x.id===r.topic);
+    if(next) showDetail(next);
+  },'push');
   node(section,'small',when(r.begin)+' — '+when(r.finish));
-  node(section,'p',r.decision,'pill warm');
+  const ok=r.decision.startsWith('达标');
+  node(section,'p',r.decision,ok?'pill':'pill warm');
+  const covText=r.onlineCoverage==null?'待采样':r.onlineCoverage+'%'+(r.coverage!=null&&r.coverage!==r.onlineCoverage?'（总 '+r.coverage+'%）':'');
+  const gapText=(r.onlineGap??r.gap)+' 分钟'+(r.offlineCount?'（离线 '+r.offlineMinutes+'m）':'');
   const stats=node(section,'div','','stats');
   for(const [name,value] of [
-    ['官方成功 / 检查',r.success+' / '+r.polls],['估算覆盖率',r.coverage==null?'待采样':r.coverage+'%'],
-    ['最长间隔',r.gap+' 分钟'],['95% 推送延迟',r.p95===null?'暂无样本':r.p95+' 秒'],
-    ['对照发布',r.expected],['可能漏报',r.missed.length],['待核实 / 重复',r.unmatched.length+' / '+r.duplicates],
-    ['日报来源',r.daily],['达到上限',r.truncations+' 次'],['无关 / 已评',r.votes.bad+' / '+r.votes.n]
+    ['官方成功 / 检查',r.success+' / '+r.polls],['在线覆盖率',covText],
+    ['在线最长间隔',gapText],['95% 有效延迟',r.p95===null?'暂无样本':r.p95+' 秒'],
+    ['对照发布',r.expected+(r.recovered?'（补 '+r.recovered+'）':'')],['可能漏报',r.missed.length],
+    ['待核实 / 撤回',r.unmatched.length+' / '+(r.withdrawn?.length||0)],
+    ['日报条目 / 上限',r.daily+' / '+r.truncations+' 次'],
+    ['无关 / 已评',r.votes.bad+' / '+r.votes.n+(r.votes.n<10?'（需≥10）':'')]
   ]){
     const tile=node(stats,'div','');
     node(tile,'small',name);
@@ -94,19 +105,40 @@ function trialReport(box,r){
   }
   for(const u of r.missed) link(node(section,'p',''),'对照中有，订阅未报 · '+u.split('/').pop(),u);
   for(const u of r.unmatched) link(node(section,'p',''),'尚未匹配对照 · '+u.split('/').pop(),u);
+  for(const u of r.withdrawn||[]) link(node(section,'p',''),'上游已撤回或仅标签 · '+u.split('/').pop(),u);
   for(const x of r.stats){
     node(section,'p',x.name+' · 成功 '+x.ok+'/'+x.n+' · 平均 '+(x.ms/1000).toFixed(1)+' 秒','sub');
     if(x.name==='CBC') node(section,'p','已计量 '+x.measured+' 次 · 输入 '+(x.input??'未知')+' / 输出 '+(x.output??'未知')+' tokens');
   }
-  node(section,'small','每小时用 GitHub 发布接口核对订阅。延迟从发布时间算到写入消息。日报可逐条标记相关性，未评价的条目不计入误报。');
+  node(section,'small','每小时用 GitHub 发布接口核对订阅；本机正常关机离线单独计入补查，不作在线故障。日报可逐条标记相关性，满 10 条且误报 ≤10% 计入达标。');
+}
+function renderSummary(parent,text,maxRef,onJump){
+  const p=node(parent,'p','');
+  let last=0;
+  for(const m of String(text||'').matchAll(/\[(\d{1,3})\]/g)){
+    if(m.index>last) p.append(document.createTextNode(text.slice(last,m.index)));
+    const idx=Number(m[1]);
+    if(idx>=1&&idx<=maxRef){
+      const b=node(p,'button','['+idx+']','cite');
+      b.type='button';
+      b.onclick=()=>onJump(idx);
+    }else p.append(document.createTextNode(m[0]));
+    last=m.index+m[0].length;
+  }
+  if(last<String(text||'').length) p.append(document.createTextNode(String(text||'').slice(last)));
 }
 function showDetail(t){
   const target=el('detail');
   target.replaceChildren();
   node(target,'h2',t.title);
   node(target,'p',t.status,'sub');
-  const trial=state.reports.find(x=>x.topic===t.id);
-  if(trial) trialReport(target,trial);
+  const trialBox=node(target,'div','');
+  const refreshTrial=()=>{
+    trialBox.replaceChildren();
+    const trial=state.reports.find(x=>x.topic===t.id);
+    if(trial) trialReport(trialBox,trial);
+  };
+  refreshTrial();
   node(target,'p',state.network,'sub');
   for(const p of Object.values(t.progress)){
     node(target,'p',p.name+' · '+p.status+(p.tries?' · 重试 '+when(p.retry):' · '+when(p.cursor)),'sub');
@@ -115,24 +147,71 @@ function showDetail(t){
   if(!reports.length) node(target,'p','还没有新增消息。');
   for(const report of reports){
     const section=node(target,'section','');
-    node(section,'small',report.kind+' · '+when(report.stamp));
-    node(section,'p',report.summary);
-    JSON.parse(report.refs).forEach((r,i)=>{
-      const row=node(section,'p','');
-      link(row,(i+1)+'. '+r.title,r.url);
-      const meta=node(section,'div','','line vote');
-      node(meta,'small',[r.source,r.published?when(r.published):''].filter(Boolean).join(' · '));
-      if(report.kind!=='日报') return;
-      const voted=()=>state.feedback.find(x=>x.report===report.id&&x.url===r.url)?.useful;
-      for(const [index,label] of ['无关','相关'].entries()){
-        button(meta,label,async()=>{
-          await action({action:'rate',report:report.id,url:r.url,useful:voted()===index?null:index});
-          [...meta.querySelectorAll('button')].forEach((b,i)=>b.classList.toggle('primary',voted()===i));
-        },voted()===index?'primary':'');
+    const refs=JSON.parse(report.refs);
+    const cited=new Set([...String(report.summary||'').matchAll(/\[(\d{1,3})\]/g)].map(m=>Number(m[1])).filter(n=>n>=1&&n<=refs.length));
+    node(section,'small',report.kind+' · '+when(report.stamp)+' · 共 '+refs.length+' 条来源');
+    let srcFilter='all',expanded=refs.length<=15;
+    const chipBar=report.kind==='日报'&&refs.length>8?node(section,'div','','chips'):null;
+    const listBox=node(section,'div','');
+    const jumpTo=idx=>{
+      srcFilter='all';
+      expanded=true;
+      drawRefs(idx);
+      const row=listBox.querySelector('[data-ref="'+idx+'"]');
+      if(row){row.scrollIntoView({behavior:'smooth',block:'center'});row.classList.add('ref-hit');setTimeout(()=>row.classList.remove('ref-hit'),1600);}
+    };
+    renderSummary(section,report.summary,refs.length,jumpTo);
+    if(chipBar) section.append(chipBar);
+    section.append(listBox);
+    const votedUrl=url=>state.feedback.find(x=>x.report===report.id&&x.url===url)?.useful;
+    function drawChips(){
+      if(!chipBar) return;
+      chipBar.replaceChildren();
+      const sources=[...new Set(refs.map(r=>r.source).filter(Boolean))];
+      const unrated=refs.filter(r=>votedUrl(r.url)===undefined).length;
+      const opts=[['all','全部 '+refs.length]];
+      if(cited.size) opts.push(['cited','摘要引用 '+cited.size]);
+      if(unrated&&unrated<refs.length) opts.push(['unrated','未评 '+unrated]);
+      for(const s of sources) if(sources.length>1) opts.push(['src:'+s,s+' '+refs.filter(r=>r.source===s).length]);
+      for(const [key,label] of opts){
+        button(chipBar,label,()=>{srcFilter=key;expanded=key!=='all'||refs.length<=15;drawChips();drawRefs();},srcFilter===key?'primary':'');
       }
-    });
+    }
+    function drawRefs(highlightIdx=0){
+      listBox.replaceChildren();
+      const indexed=refs.map((r,i)=>({r,idx:i+1})).filter(({r,idx})=>{
+        if(srcFilter==='cited') return cited.has(idx);
+        if(srcFilter==='unrated') return votedUrl(r.url)===undefined;
+        if(srcFilter.startsWith('src:')) return r.source===srcFilter.slice(4);
+        return true;
+      });
+      const shown=expanded?indexed:indexed.slice(0,12);
+      for(const {r,idx} of shown){
+        const item=node(listBox,'div','','ref-item'+(highlightIdx===idx?' ref-hit':''));
+        item.dataset.ref=String(idx);
+        const row=node(item,'p','');
+        link(row,idx+'. '+r.title,r.url);
+        const meta=node(item,'div','','line vote');
+        node(meta,'small',[r.source,cited.has(idx)?'摘要引用':'',r.published?when(r.published):''].filter(Boolean).join(' · '));
+        if(report.kind!=='日报') continue;
+        for(const [index,label] of ['无关','相关'].entries()){
+          button(meta,label,async()=>{
+            const cur=votedUrl(r.url);
+            await action({action:'rate',report:report.id,url:r.url,useful:cur===index?null:index});
+            [...meta.querySelectorAll('button')].forEach((b,i)=>b.classList.toggle('primary',votedUrl(r.url)===i));
+            drawChips();
+            refreshTrial();
+          },votedUrl(r.url)===index?'primary':'');
+        }
+      }
+      if(!expanded&&indexed.length>shown.length){
+        button(listBox,'展开其余 '+(indexed.length-shown.length)+' 条来源',()=>{expanded=true;drawRefs();});
+      }
+    }
+    drawChips();
+    drawRefs();
   }
-  el('drawer').showModal();
+  if(!el('drawer').open) el('drawer').showModal();
 }
 function render(){
   const view=el('view');

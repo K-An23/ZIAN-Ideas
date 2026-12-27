@@ -28,11 +28,16 @@ a{color:#22604f;overflow-wrap:anywhere}footer button{font-size:13px;padding:6px 
 dialog{width:min(540px,94vw);padding:26px;border:0;border-radius:24px;color:inherit}
 dialog::backdrop{background:#142f2c66}label{display:block;margin:12px 0;font-size:14px}
 label :is(input,textarea,select){display:block;width:100%;margin-top:4px}textarea{resize:vertical}
-#drawer{margin:0 0 0 auto;height:100dvh;max-height:none;border-radius:18px 0 0 18px}
+#drawer{width:min(650px,96vw);margin:0 0 0 auto;height:100dvh;max-height:none;border-radius:18px 0 0 18px}
 section{border-top:1px solid #ddd;padding:16px 0}#error,.danger{color:#ad4931}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-.stats div{background:#f4f7f2;padding:10px;border-radius:12px}.stats strong{display:block}
-.vote button{font-size:12px;padding:3px 9px}.vote small{margin-right:auto}#filters{display:flex;flex-wrap:wrap}s{overflow-wrap:anywhere}
+.stats div{background:#f4f7f2;padding:10px;border-radius:12px}.stats strong{display:block;font-variant-numeric:tabular-nums}
+.vote button,.chips button{font-size:12px;padding:4px 10px;background:#f4f7f2;border-color:#d2dcd4}
+.vote button.primary,.chips button.primary{background:#225c49;color:white;border-color:#225c49}
+.vote small{margin-right:auto}.chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.cite{font-size:12px;padding:1px 6px;margin:0 2px;border-radius:7px;background:#edf5e8;border-color:#bfd5c6;color:#1d5543}
+.ref-item{padding:4px 6px;border-radius:10px;transition:background .3s}.ref-hit{background:#fff2bf}
+#filters{display:flex;flex-wrap:wrap}s{overflow-wrap:anywhere}
 [hidden]{display:none!important}
 @media(max-width:650px){main{padding:0 14px 50px}.hero{padding:20px}.hero:after{font-size:88px;top:0}.tools input{width:100%}header{padding-top:14px}nav{gap:0}}
 </style>

@@ -56,15 +56,25 @@ async function identify(t){
 async function projects(q,since){
   const search='"'+q.replace(/["\r\n]/g,' ')+'" in:name,description created:>='+new Date(since).toISOString().slice(0,19)+'Z fork:false';
   const items=[];
-  let limited=false;
+  let limited=false,total=0;
   for(let page=1;page<=3;page++){
-    const data=await net.json('https://api.github.com/search/repositories?q='+enc(search)+'&sort=updated&order=desc&per_page=100&page='+page);
+    const data=await net.json('https://api.github.com/search/repositories?q='+enc(search)+'&sort=stars&order=desc&per_page=100&page='+page);
+    total=data.total_count||0;
     items.push(...data.items);
-    limited=data.incomplete_results||data.total_count>items.length;
-    if(!limited || !data.items.length) break;
+    const more=data.incomplete_results||total>items.length;
+    if(!more||!data.items.length||(total>60&&!(data.items.at(-1)?.stargazers_count>0))) break;
+    if(page===3) limited=true;
   }
-  return {limited,rows:items.map(r=>({
-    title:r.full_name,url:r.html_url,snippet:clean(r.description),published:Date.parse(r.created_at)
+  let selected=items,note='';
+  if(total>60){
+    const starred=items.filter(r=>r.stargazers_count>0);
+    const described=items.filter(r=>!r.stargazers_count&&clean(r.description).length>=24).slice(0,20);
+    selected=[...starred,...described];
+    if(selected.length<total) note='已筛除零星简略新仓';
+  }
+  return {limited,note,rows:selected.map(r=>({
+    title:r.stargazers_count>0?r.full_name+' (★'+r.stargazers_count+')':r.full_name,
+    url:r.html_url,snippet:clean(r.description),published:Date.parse(r.created_at)
   }))};
 }
 async function discussion(q,since){

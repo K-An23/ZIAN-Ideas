@@ -1,6 +1,6 @@
 'use strict';
 const run=require('node:util').promisify(require('node:child_process').execFile);
-const opts={windowsHide:true,timeout:15000,maxBuffer:6000000};
+const opts={windowsHide:true,timeout:18000,maxBuffer:16000000};
 const trusted=new Set(['github.com','api.github.com','dev.to','hn.algolia.com','export.arxiv.org','api.openalex.org','openai.com','blog.google','www.microsoft.com','www.anthropic.com']);
 let cached,expires=0;
 async function proxy(){
@@ -16,7 +16,7 @@ async function proxy(){
 async function text(input){
   const u=new URL(input);
   if(u.protocol!=='https:' || u.username || u.password || u.port || u.hostname.includes(':')) throw Error('仅支持公共 HTTPS');
-  const args=['-q','--globoff','-fsS','-A','ZIAN-Ideas/0.3','--max-time','12','--max-filesize','5900000'];
+  const args=['-q','--globoff','-fsS','--compressed','-A','ZIAN-Ideas/0.3','--max-time','14','--max-filesize','5900000'];
   const local=trusted.has(u.hostname) && await proxy();
   if(local){
     const {stdout}=await run('curl.exe',[...args,'--proxy','http://'+local,u.href],opts);
