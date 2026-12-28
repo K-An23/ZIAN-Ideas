@@ -224,6 +224,15 @@ function plans(id) {
 
   const verSec = node(box, 'section', '');
   node(verSec, 'strong', '版本与同步轨迹');
+  const verMeta = node(verSec, 'div', '', 'line');
+  verMeta.style.marginTop = '8px';
+  if (p.local || p.version) node(verMeta, 'span', `本地版本 ${p.local || p.version}`, 'pill');
+  if (p.gitSyncState === 'ahead') node(verMeta, 'span', '本地有新提交待推送', 'pill warm');
+  else if (p.gitSyncState === 'synced') node(verMeta, 'span', 'Git 代码已同步远端', 'pill');
+  else if (p.hasGit) node(verMeta, 'span', '仅本地 Git', 'pill muted');
+  if (p.release) {
+    node(verMeta, 'span', p.releaseDiff ? `GitHub Release 仍停在 ${p.release}` : `GitHub Release ${p.release}`, p.releaseDiff ? 'pill muted' : 'pill');
+  }
   node(verSec, 'p', p.sync ? `${when(p.sync)} · ${p.status || '已记录'}` : (p.github ? '尚未执行远端版本核对' : '本地维护项目（未绑定远端 GitHub）'), 'sub');
   if (!p.history.length) {
     node(verSec, 'small', '暂无历史版本变化记录。');
@@ -2585,9 +2594,9 @@ function render() {
       };
     }
 
-    const line = node(card, 'div', '', 'line');
+    const head = node(card, 'div', '', 'card-head');
     if (batchMode) {
-      const cb = node(line, 'input', '', 'card-check');
+      const cb = node(head, 'input', '', 'card-check');
       cb.type = 'checkbox';
       cb.checked = isSel;
       cb.onclick = (e) => {
@@ -2598,96 +2607,133 @@ function render() {
       };
     }
 
-    node(line, 'h2', item.title);
-    if (page === 'projects') {
-      const displayVer = item.local || item.version;
-      if (displayVer) {
-        const cleanVer = /^v/i.test(displayVer) ? displayVer : (/^\d/.test(displayVer) ? 'v' + displayVer : displayVer);
-        node(line, 'span', cleanVer, 'ver-pill');
-      }
-    }
+    const titleEl = node(head, 'h2', item.title, 'card-title');
+    titleEl.title = item.title;
 
     if (page === 'projects') {
-      const pendingN = (item.plans || []).filter((x) => !x.done).length;
-      const badgeBox = node(line, 'div', '', 'line push');
-      if (pendingN > 0) node(badgeBox, 'span', `待办 ${pendingN}`, 'pill warm');
+      const rawVer = String(item.local || item.version || '').trim();
+      if (rawVer) {
+        const shortVer = rawVer.replace(/\s*\([0-9a-f]{6,12}\)\s*$/i, '').trim();
+        const cleanVer = /^v/i.test(shortVer) ? shortVer : (/^\d/.test(shortVer) ? 'v' + shortVer : shortVer);
+        const vEl = node(head, 'span', cleanVer, 'ver-pill');
+        vEl.style.flexShrink = '0';
+        vEl.title = `当前本地版本：${rawVer}` + (item.release ? ` · GitHub Release：${item.release}` : '');
+      }
+
+      // 顶栏右侧严格只放 1 个聚合状态胶囊，彻底消除多排重复徽章堆叠
+      const statusSlot = node(head, 'div', '', 'card-status-slot');
       if (item.github) {
-        link(badgeBox, '已上 GitHub ↗', item.github, 'pill');
+        const isAhead = item.gitSyncState === 'ahead';
+        const ghLabel = isAhead
+          ? '待推送 ↗'
+          : (item.gitSyncState === 'synced' ? '已同步 ↗' : 'GitHub ↗');
+        const ghTip = [
+          isAhead ? '本地有新提交尚未推送到 GitHub' : '已关联 GitHub 远端仓库',
+          item.status || '',
+          item.release ? (item.releaseDiff ? `Releases 正式发行版仍为 ${item.release}` : `Release ${item.release}`) : '',
+          '点击在新标签页打开 GitHub',
+        ].filter(Boolean).join(' · ');
+        const a = link(statusSlot, ghLabel, item.github, isAhead ? 'pill warm' : 'pill');
+        if (a) a.title = ghTip;
       } else {
-        node(badgeBox, 'span', '本地维护', 'pill muted');
+        node(statusSlot, 'span', item.hasGit ? '本地 Git' : '仅本地', 'pill muted');
       }
 
-      const meta = node(card, 'div', '', 'line');
-      meta.style.marginTop = '6px';
-      if (!item.local && !item.version) node(meta, 'small', '未标版本', 'mono');
-      if (item.gitSyncState === 'ahead') node(meta, 'span', '本地有新提交待推送', 'pill warm');
-      else if (item.gitSyncState === 'synced') node(meta, 'span', 'Git 已同步远端', 'pill');
-      else if (item.gitSyncState === 'local-only') node(meta, 'span', '仅本地 Git', 'pill muted');
-      else if (item.location && item.gitSyncState === 'no-git') node(meta, 'span', '尚未建独立 Git', 'pill muted');
-      if (item.release) {
-        const relChip = node(
-          meta,
-          'span',
-          item.releaseDiff ? `Release 仍为 ${item.release}` : `Release ${item.release}`,
-          item.releaseDiff ? 'pill muted' : 'pill'
-        );
-        relChip.title = item.releaseDiff
-          ? `Git 代码已更新至 ${item.local || item.version}，但 GitHub 仓库 Releases 正式发行版页面仍停留在 ${item.release}`
-          : `GitHub Releases 最新正式发行版：${item.release}`;
-      }
-      if (item.status && item.github) node(meta, 'small', `· ${item.status}`);
-
-      if (item.body && item.body.trim()) {
-        const bodyBox = node(card, 'div', '', 'card-body md-render');
-        bodyBox.innerHTML = mdHtml(item.body);
-      } else {
-        node(card, 'p', '暂无 README 概述', 'sub');
-      }
+      const plainSummary = String(item.body || '')
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/^#{1,6}\s+/gm, '')
+        .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/[*_~`>#]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const descEl = node(card, 'p', plainSummary || '暂无 README 概述，可在更多菜单中编辑补充。', 'card-desc' + (plainSummary ? '' : ' is-empty'));
+      if (plainSummary.length > 56) descEl.title = plainSummary;
 
       if (item.location) {
-        node(card, 'div', (item.exists === false ? '⚠️ 路径不存在 · ' : '📁 ') + item.location, 'path-line');
+        const pathText = (item.exists === false ? '路径不存在 · ' : '') + item.location;
+        const pLine = node(card, 'div', pathText, 'path-line' + (item.exists ? ' clickable' : ''));
+        pLine.title = item.exists ? `点击打开本地目录：${item.location}` : `路径不存在：${item.location}`;
+        if (item.exists && !batchMode) {
+          pLine.onclick = (e) => {
+            e.stopPropagation();
+            action({ action: 'open', id }, false);
+          };
+        }
       } else {
-        node(card, 'small', '尚未绑定本地文件夹', 'sub');
+        node(card, 'div', '尚未绑定本地文件夹', 'path-line');
       }
     } else {
-      node(line, 'span', item.active ? (item.busy ? '检查中' : '追踪中') : '已暂停', 'pill push');
+      const statusSlot = node(head, 'div', '', 'card-status-slot');
+      node(statusSlot, 'span', item.active ? (item.busy ? '检查中' : '追踪中') : '已暂停', item.active ? 'pill' : 'pill muted');
       const trial = (state.reports || []).find((r) => r.topic === id);
-      if (trial) node(card, 'small', (trial.ended ? '七天观测结束' : '七天观测至 ' + when(trial.finish)) + ' · 官方检查成功 ' + trial.success + '/' + trial.polls, 'pill warm');
-      node(card, 'small', item.query + ' · ' + (item.official ? '官方源约每 2 分钟检查' : '每日汇总'));
-      if (item.link) link(card, '查看原始链接 ↗', item.link);
+      const metaRow = node(card, 'div', '', 'line');
+      metaRow.style.marginTop = '8px';
+      node(metaRow, 'small', item.query + ' · ' + (item.official ? '官方源约每 2 分钟检查' : '每日汇总'));
+      if (trial) node(metaRow, 'span', trial.ended ? '七天观测结束' : `观测 ${trial.success}/${trial.polls}`, 'pill warm');
       const report = (state.bulletins || []).find((x) => x.topic === id);
-      node(card, 'p', report?.summary || '等待新增信息');
-      node(card, 'small', (item.checked ? when(item.checked) + ' · ' : '') + item.status);
+      node(card, 'p', report?.summary || '等待新增信息', 'card-desc');
+      node(card, 'div', (item.checked ? when(item.checked) + ' · ' : '') + (item.status || '就绪'), 'path-line');
     }
 
     const foot = node(card, 'footer', '', 'card-foot');
     if (page === 'topics') {
       button(foot, '消息与来源', () => showDetail(item), 'primary');
       if (item.active && !item.busy) button(foot, '立即检查', () => action({ action: 'check', id }), 'soft');
-      if (!item.busy && !(state.reports || []).some((r) => r.topic === id && !r.ended)) {
-        button(foot, '官方源', async () => {
-          const linkVal = prompt('指定官方 GitHub 仓库或 HTTPS RSS / Atom 地址。留空只收日报。', item.link);
-          if (linkVal !== null) await action({ action: 'source', id, link: linkVal.trim() });
-        }, 'soft');
-      }
-      button(foot, item.active ? '暂停' : '继续', () => action({ action: 'toggle', id }), 'soft');
+      const moreBtn = button(foot, '⋯', (_, ev) => {
+        const rect = moreBtn.getBoundingClientRect ? moreBtn.getBoundingClientRect() : { right: ev?.clientX || 300, bottom: ev?.clientY || 300 };
+        const menuItems = [];
+        if (item.link) {
+          menuItems.push({ label: '打开官方源链接 ↗', onClick: () => window.open?.(item.link, '_blank') });
+        }
+        if (!item.busy && !(state.reports || []).some((r) => r.topic === id && !r.ended)) {
+          menuItems.push({
+            label: '配置官方源地址…',
+            onClick: async () => {
+              const linkVal = prompt('指定官方 GitHub 仓库或 HTTPS RSS / Atom 地址。留空只收日报。', item.link);
+              if (linkVal !== null) await action({ action: 'source', id, link: linkVal.trim() });
+            },
+          });
+        }
+        menuItems.push({ label: item.active ? '暂停追踪' : '恢复追踪', onClick: () => action({ action: 'toggle', id }) });
+        menuItems.push('---');
+        menuItems.push({
+          label: '删除热点订阅',
+          danger: true,
+          onClick: async () => {
+            if (confirm(`删除「${item.title}」热点记录？`)) await action({ action: 'removeTopic', id });
+          },
+        });
+        openFloatingMenu((rect.right || 320) - 180, (rect.bottom || 300) + 6, menuItems);
+      }, 'ghost card-more-btn');
+      moreBtn.title = '更多操作';
     } else if (page === 'projects') {
       const pendingN = (item.plans || []).filter((x) => !x.done).length;
-      button(foot, `待办与版本 (${pendingN})`, () => plans(id), pendingN ? 'primary' : 'soft');
+      button(foot, pendingN ? `待办 · ${pendingN}` : '待办', () => plans(id), pendingN ? 'primary' : 'soft');
       if (item.exists) {
-        button(foot, '☁️ 同步到 GitHub', () => openGitSyncModal(item), 'soft');
+        button(foot, '同步 GitHub', () => openGitSyncModal(item), 'soft');
         button(foot, '打开目录', () => action({ action: 'open', id }, false), 'soft');
       }
-      button(foot, '编辑', () => openProjectModal(item), 'ghost');
+      const moreBtn = button(foot, '⋯', (_, ev) => {
+        const rect = moreBtn.getBoundingClientRect ? moreBtn.getBoundingClientRect() : { right: ev?.clientX || 300, bottom: ev?.clientY || 300 };
+        openFloatingMenu((rect.right || 320) - 185, (rect.bottom || 300) + 6, [
+          { label: '编辑项目信息…', onClick: () => openProjectModal(item) },
+          { label: '版本与同步记录', hint: item.release ? `Release ${item.release}` : '', onClick: () => plans(id) },
+          ...(item.github ? [{ label: '打开 GitHub 仓库 ↗', onClick: () => window.open?.(item.github, '_blank') }] : []),
+          '---',
+          {
+            label: '从工作台移除',
+            danger: true,
+            onClick: async () => {
+              if (confirm(`从工作台移除「${item.title}」？（本机硬盘上的项目源文件会完整保留）`)) {
+                await action({ action: 'removeProject', id });
+              }
+            },
+          },
+        ]);
+      }, 'ghost card-more-btn');
+      moreBtn.title = '编辑、版本记录与移除';
     }
-
-    button(foot, '移除', async () => {
-      const msg = page === 'projects'
-        ? `从工作台移除「${item.title}」？（本机硬盘上的项目文件会完整保留）`
-        : `删除「${item.title}」记录？`;
-      if (!confirm(msg)) return;
-      await action({ action: page === 'projects' ? 'removeProject' : 'removeTopic', id });
-    }, 'ghost push danger');
   }
 
   if (!visibleList.length) {

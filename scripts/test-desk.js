@@ -336,7 +336,7 @@ const wait=async()=>{
     vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','public','desk.js'),'utf8'),ctx);
     await new Promise(r=>setTimeout(r,40));
     assert.equal(els.get('error').textContent,'');
-    assert.equal(els.get('app-version').textContent,'v0.5.1');
+    assert.equal(els.get('app-version').textContent,'v0.5.2');
     // 「想法」页顶部冗余大横幅与旧筛选栏已自动隐藏，直接铺开类 Obsidian 工作台
     assert.equal(els.get('desk-chrome').hidden,true);
     assert.equal(els.get('hero-box').hidden,true);

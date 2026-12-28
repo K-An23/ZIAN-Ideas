@@ -251,20 +251,17 @@ nav button.active {
 /* 卡片网格 */
 #view {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 390px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 396px), 1fr));
   gap: 16px;
   animation: paneFade 0.15s ease-out;
-}
-#view.studio-mode {
-  display: block;
 }
 article.card {
   display: flex;
   flex-direction: column;
   background: var(--surface-solid);
   border: 1px solid var(--border);
-  border-radius: 20px;
-  padding: 20px 22px;
+  border-radius: 18px;
+  padding: 18px 20px 15px;
   min-width: 0;
   box-shadow: var(--shadow-sm);
   transition: box-shadow 0.14s ease, border-color 0.14s ease;
@@ -279,33 +276,74 @@ article.card.is-selected {
   box-shadow: 0 0 0 2px rgba(31, 92, 72, 0.18), var(--shadow-sm);
   background: rgba(242, 249, 245, 0.95);
 }
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.card-title {
+  font-size: 16.5px;
+  font-weight: 650;
+  margin: 0;
+  line-height: 1.35;
+  letter-spacing: -0.2px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-status-slot {
+  margin-left: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+}
+.card-desc {
+  margin: 10px 0 14px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  line-height: 1.62;
+  min-height: 43px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+}
+.card-desc.is-empty {
+  color: var(--ink-3);
+}
 .card-check {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
   accent-color: var(--brand);
   cursor: pointer;
   margin: 0;
   flex-shrink: 0;
 }
-h2 { font-size: 18px; font-weight: 650; margin: 0; overflow-wrap: anywhere; line-height: 1.35; }
+h2 { font-size: 17.5px; font-weight: 650; margin: 0; overflow-wrap: anywhere; line-height: 1.35; }
 p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
 small, .sub { font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
 .mono { font-family: var(--font-mono); font-size: 12px; }
 .path-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  background: var(--surface-soft);
+  margin-top: auto;
+  display: block;
+  padding: 6px 10px;
+  background: rgba(241, 243, 238, 0.72);
+  border: 1px solid rgba(34, 62, 52, 0.05);
   border-radius: 10px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11.8px;
   color: var(--ink-2);
-  margin-top: 6px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease;
 }
+.path-line.clickable { cursor: pointer; }
+.path-line.clickable:hover { background: #e7ede8; color: var(--ink); }
 .pill {
   display: inline-flex;
   align-items: center;
@@ -352,12 +390,32 @@ small, .sub { font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
 }
 .card-body.clickable { cursor: pointer; }
 footer.card-foot {
-  margin-top: auto;
-  padding-top: 12px;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  margin-top: 12px;
+  padding-top: 11px;
   border-top: 1px solid rgba(34, 62, 52, 0.07);
   gap: 6px;
 }
-footer.card-foot button { font-size: 12.5px; padding: 5px 11px; border-radius: 10px; }
+footer.card-foot button {
+  font-size: 12.5px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+footer.card-foot .card-more-btn {
+  margin-left: auto;
+  padding: 4px 9px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: var(--ink-3);
+}
+footer.card-foot .card-more-btn:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--surface-soft);
+}
 a { color: var(--brand); text-decoration: none; overflow-wrap: anywhere; }
 a:hover { text-decoration: underline; }
 
@@ -610,7 +668,8 @@ a:hover { text-decoration: underline; }
   gap: 1px;
 }
 .tree-row:hover .tree-hover-acts { display: inline-flex; }
-.tree-row:hover .tree-count { display: none; }
+.tree-row:hover .tree-count,
+.tree-row:hover .tree-sync-badge { display: none; }
 .tree-act-btn {
   border: 0;
   background: transparent;
@@ -649,6 +708,7 @@ a:hover { text-decoration: underline; }
   flex-shrink: 0;
 }
 .obs-crumbs {
+  flex: 1;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -657,6 +717,10 @@ a:hover { text-decoration: underline; }
   color: var(--ink-2);
   overflow: hidden;
   white-space: nowrap;
+}
+.obs-topbar .push {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
 }
 .obs-crumb-tag {
   display: inline-flex;
@@ -1082,7 +1146,7 @@ s { overflow-wrap: anywhere; color: var(--ink-3); }
 <body>
 <main>
   <header>
-    <div class="brand-mark"><span class="brand-dot">🌱</span><span>ZIAN Ideas</span><span class="ver-pill" id="app-version">v0.5.1</span></div>
+    <div class="brand-mark"><span class="brand-dot">🌱</span><span>ZIAN Ideas</span><span class="ver-pill" id="app-version">v0.5.2</span></div>
     <nav id="tabs"></nav>
     <small id="date"></small>
   </header>
