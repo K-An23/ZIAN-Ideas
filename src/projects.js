@@ -57,6 +57,28 @@ function gitSyncCmd(dir, args) {
   }
 }
 
+/** 读取 git status --porcelain 行（保留行首第一列空格状态位，避免 .trim() 截断首行文件名首字符） */
+function gitPorcelainLines(dir, extraArgs = ['-uall']) {
+  try {
+    const out = execFileSync('git', ['-C', dir, 'status', '--porcelain', ...extraArgs], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).replace(/[\r\n]+$/, '');
+    if (!out) return [];
+    return out.split(/\r?\n/).filter((l) => l.length >= 3);
+  } catch {
+    return [];
+  }
+}
+
+function parsePorcelainFile(line) {
+  const raw = line.slice(3).trim();
+  const arrowIdx = raw.indexOf(' -> ');
+  return (arrowIdx >= 0 ? raw.slice(arrowIdx + 4) : raw).replace(/^["']|["']$/g, '');
+}
+
 function normalizeGithubUrl(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
@@ -571,17 +593,16 @@ function previewGitSync(projectId) {
   const ghCfg = getGithubConfig();
   const changedFiles = [];
   let unpushedCommits = [];
+  let behindCommits = [];
 
   if (git.hasGit) {
-    const statusRaw = gitSyncCmd(dir, ['status', '--porcelain', '-uall']);
-    if (statusRaw) {
-      for (const line of statusRaw.split(/\r?\n/)) {
-        if (!line.trim()) continue;
-        changedFiles.push({ status: line.slice(0, 2).trim() || '?', file: line.slice(3).trim() });
-      }
+    for (const line of gitPorcelainLines(dir)) {
+      changedFiles.push({ status: line.slice(0, 2).trim() || '?', file: parsePorcelainFile(line) });
     }
     const upRaw = gitSyncCmd(dir, ['log', '@{u}..HEAD', '--oneline']);
     if (upRaw) unpushedCommits = upRaw.split(/\r?\n/).filter(Boolean).slice(0, 20);
+    const behindRaw = gitSyncCmd(dir, ['log', 'HEAD..@{u}', '--oneline']);
+    if (behindRaw) behindCommits = behindRaw.split(/\r?\n/).filter(Boolean).slice(0, 20);
   } else {
     try {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -613,6 +634,8 @@ function previewGitSync(projectId) {
     changedFiles: changedFiles.slice(0, 40),
     unpushedCount: unpushedCommits.length,
     unpushedCommits,
+    behindCount: behindCommits.length,
+    behindCommits,
     privacyWarnings,
   };
 }
@@ -623,12 +646,17 @@ async function runGit(dir, args, extraEnv = {}) {
       windowsHide: true,
       timeout: 120000,
       maxBuffer: 8 * 1024 * 1024,
-      env: { ...process.env, ...extraEnv },
+      env: { ...process.env, GIT_EDITOR: 'true', ...extraEnv },
     });
     return { stdout: String(stdout || '').trim(), stderr: String(stderr || '').trim() };
   } catch (err) {
-    const detail = String(err.stderr || err.stdout || err.message || '').trim();
-    throw Error(detail.split(/\r?\n/).slice(-4).join(' ') || 'Git 命令执行失败');
+    const detail = [err.stderr, err.stdout, err.message].filter(Boolean).map((x) => String(x).trim()).join('\n').trim();
+    const lines = detail.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const nonHint = lines.filter((l) => !/^hint:/i.test(l));
+    const picked = (nonHint.length ? nonHint : lines).slice(-5).join(' ');
+    const e = new Error(picked || 'Git 命令执行失败');
+    e.gitOutput = detail;
+    throw e;
   }
 }
 
@@ -651,23 +679,52 @@ async function syncProjectToGithub(b) {
     }
   }
 
-  // 2) 可选提交当前改动
-  const statusBefore = gitSyncCmd(dir, ['status', '--porcelain']);
-  if (b.commitChanges && statusBefore) {
-    const msg = String(b.commitMessage || 'chore: sync local project updates').trim() || 'chore: sync local project updates';
-    await runGit(dir, ['add', '-A']);
-    await runGit(dir, ['commit', '-m', msg]);
+  // 1.5) 检查未完成的合并/变基或游离 HEAD 状态，防止自动提交把冲突标记打进仓库
+  const gitDir = resolveGitDir(dir);
+  if (gitDir && (
+    fs.existsSync(path.join(gitDir, 'MERGE_HEAD')) ||
+    fs.existsSync(path.join(gitDir, 'rebase-merge')) ||
+    fs.existsSync(path.join(gitDir, 'rebase-apply'))
+  )) {
+    throw Error('当前仓库存在尚未完成的合并或变基操作，请先在终端处理冲突后再同步');
+  }
+  const branch = gitSyncCmd(dir, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  if (!branch) {
+    throw Error('当前仓库处于游离 HEAD 状态（不在具体分支上），请先切换到目标分支后再同步');
   }
 
-  const headSha = gitSyncCmd(dir, ['rev-parse', '--short', 'HEAD']);
-  if (!headSha) {
-    throw Error('当前仓库还没有任何 Git 提交记录，请勾选“一并提交本地改动”并填写提交说明');
+  // 2) 若当前分支还有本地未提交改动，同步前默认先暂存并提交（仅显式传 commitChanges === false 时跳过）
+  const shouldCommit = b.commitChanges !== false;
+  const dirtyLines = gitPorcelainLines(dir);
+  let autoCommitted = false;
+  if (dirtyLines.length > 0) {
+    if (dirtyLines.some((l) => /^(UU|AA|DD|AU|UA|DU|UD)/.test(l.slice(0, 2)))) {
+      throw Error('当前分支存在未解决的 Git 冲突文件，请先解决冲突后再同步');
+    }
+    if (shouldCommit) {
+      if (b.enforcePrivacyCheck) {
+        const risks = detectPrivacyRisks(dir, dirtyLines.map(parsePorcelainFile));
+        if (risks.length) {
+          throw Error(`存在未忽略的敏感或大文件（${risks[0]}），请在卡片「同步到 GitHub」中核对 .gitignore`);
+        }
+      }
+      const msg = String(b.commitMessage || 'chore: sync local project updates').trim() || 'chore: sync local project updates';
+      await runGit(dir, ['add', '-A']);
+      if (gitPorcelainLines(dir, []).length > 0) {
+        await runGit(dir, ['commit', '-m', msg]);
+        autoCommitted = true;
+      }
+    }
   }
-  const branch = gitSyncCmd(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) || 'main';
+
+  let headSha = gitSyncCmd(dir, ['rev-parse', '--short', 'HEAD']);
+  if (!headSha) {
+    throw Error('当前仓库还没有任何 Git 提交记录，请勾选“同步前先提交本地改动”并填写提交说明');
+  }
 
   // 3) 确定或自动创建远端 GitHub 仓库
   const token = store.getSettingString('githubToken', '');
-  let gitMeta = readGitMeta(dir);
+  const gitMeta = readGitMeta(dir, { bypassCache: true });
   let targetGithub = normalizeGithubUrl(b.remoteUrl) || gitMeta.github || normalizeGithubUrl(p.github);
   let visibilityLabel = '';
 
@@ -709,18 +766,41 @@ async function syncProjectToGithub(b) {
     await runGit(dir, ['remote', 'set-url', 'origin', cleanCloneUrl]);
   }
 
-  // 4) 执行 git push（自动透传系统代理；若配置了 PAT 则走临时请求头鉴权，否则走本机 Git Credential Manager）
-  const pushArgs = [];
+  // 4) 执行 git push（若远端同分支已有新提交导致 non-fast-forward，在工作区干净时自动 pull --rebase 整合后再推送）
+  const netArgs = [];
   const localProxy = await network.proxy();
-  if (localProxy) pushArgs.push('-c', `http.proxy=http://${localProxy}`, '-c', `https.proxy=http://${localProxy}`);
+  if (localProxy) netArgs.push('-c', `http.proxy=http://${localProxy}`, '-c', `https.proxy=http://${localProxy}`);
   const extraEnv = {};
   if (token) {
     const basic = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64');
-    pushArgs.push('-c', `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}`);
+    netArgs.push('-c', `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}`);
     extraEnv.GIT_TERMINAL_PROMPT = '0';
   }
-  pushArgs.push('push', '-u', 'origin', branch);
-  await runGit(dir, pushArgs, extraEnv);
+
+  let integratedRemote = false;
+  try {
+    await runGit(dir, [...netArgs, 'push', '-u', 'origin', branch], extraEnv);
+  } catch (pushErr) {
+    const rawOut = `${pushErr.gitOutput || ''}\n${pushErr.message || ''}`;
+    const isNonFastForward = /(non-fast-forward|fetch first|not have locally|Updates were rejected)/i.test(rawOut);
+    if (!isNonFastForward) throw pushErr;
+
+    if (gitPorcelainLines(dir, ['-uno']).length > 0) {
+      throw Error('远端分支包含本地尚无的新提交，且当前仍有未提交的本地修改；请勾选“同步前先提交本地改动”后再同步');
+    }
+
+    try {
+      await runGit(dir, [...netArgs, 'pull', '--rebase', 'origin', branch], extraEnv);
+      integratedRemote = true;
+    } catch (pullErr) {
+      await runGit(dir, ['rebase', '--abort']).catch(() => {});
+      const savedNote = autoCommitted ? '（本地未提交改动已先行保存为本地提交）' : '';
+      throw Error(`远端分支存在冲突修改，自动拉取整合未通过，已安全回滚变基状态${savedNote}。请在终端解决冲突后再推送：${pullErr.message}`);
+    }
+
+    await runGit(dir, [...netArgs, 'push', '-u', 'origin', branch], extraEnv);
+    headSha = gitSyncCmd(dir, ['rev-parse', '--short', 'HEAD']) || headSha;
+  }
 
   // 5) 回写数据库版本、发布状态与同步记录
   invalidateMetaCache(dir);
@@ -730,7 +810,14 @@ async function syncProjectToGithub(b) {
   const updatedProj = db.prepare('SELECT * FROM projects WHERE id=?').get(p.id);
   record(updatedProj, '登记', newVer);
   record(updatedProj, '本地', newVer);
-  const statusMsg = `已推送 ${branch}@${headSha}${visibilityLabel}`;
+  const actionDesc = autoCommitted && integratedRemote
+    ? '已自动提交、整合远端并推送'
+    : autoCommitted
+      ? '已自动提交并推送'
+      : integratedRemote
+        ? '已整合远端并推送'
+        : '已推送';
+  const statusMsg = `${actionDesc} ${branch}@${headSha}${visibilityLabel}`;
   db.prepare('INSERT INTO inventory(project,sync,status) VALUES(?,?,?) ON CONFLICT(project) DO UPDATE SET sync=excluded.sync,status=excluded.status')
     .run(p.id, Date.now(), statusMsg);
 
@@ -740,6 +827,8 @@ async function syncProjectToGithub(b) {
     commit: headSha,
     version: newVer,
     status: statusMsg,
+    autoCommitted,
+    integratedRemote,
   };
 }
 
@@ -834,7 +923,14 @@ async function save(b) {
         const row = db.prepare('SELECT * FROM projects WHERE id=?').get(id);
         if (!row) continue;
         try {
-          const r = await syncProjectToGithub({ id, commitChanges: false, createRepo: false });
+          const r = await syncProjectToGithub({
+            id,
+            initGit: false,
+            commitChanges: b.commitChanges !== false,
+            commitMessage: b.commitMessage || 'chore: sync local project updates',
+            enforcePrivacyCheck: true,
+            createRepo: false,
+          });
           results.push({ id, title: row.title, ok: true, detail: r.status });
         } catch (err) {
           results.push({ id, title: row.title, ok: false, detail: err.message });

@@ -125,6 +125,63 @@ const wait=async()=>{
     assert(remoteLog.includes('feat: first sync test'));
     const syncedCard=desk.state().projects.find(x=>x.id===p2.id);
     assert.equal(syncedCard.gitSyncState,'synced');
+
+    // 验证 2：当前分支存在未提交的已追踪修改（" M README.md"）与新文件时，gitPreview 文件名不丢首字符，且 gitSync 默认先自动提交再推送
+    fs.writeFileSync(path.join(plainProj,'README.md'),'# PlainToPush\n\n测试未提交改动默认先自动提交。','utf8');
+    fs.writeFileSync(path.join(plainProj,'helper.js'),'module.exports = 1;\n','utf8');
+    const dirtyPrev=(await desk.save({action:'gitPreview',id:p2.id})).preview;
+    assert(dirtyPrev.changedFiles.some(f=>f.file==='README.md'),'porcelain 首行文件名不应丢失首字母');
+    assert(dirtyPrev.changedFiles.some(f=>f.file==='helper.js'));
+    const syncDirty=(await desk.save({
+      action:'gitSync',id:p2.id,
+      commitMessage:'feat: auto commit dirty changes before sync',
+      remoteUrl:'https://github.com/K-An23/PlainToPush'
+    })).syncResult;
+    assert.equal(syncDirty.autoCommitted,true);
+    assert(execFileSync('git',['-C',bareRemote,'log','--all','--oneline'],{encoding:'utf8'}).includes('auto commit dirty changes before sync'));
+
+    // 验证 3：远端同分支已有新提交（模拟 non-fast-forward / not have locally）且本地还有未提交修改 -> 批量同步先提交本地、再自动 pull --rebase 整合远端并成功推送
+    const otherClone=path.join(dir,'OtherClone');
+    const mainBranch=execFileSync('git',['-C',plainProj,'symbolic-ref','--short','HEAD'],{encoding:'utf8'}).trim();
+    execFileSync('git',['clone','-b',mainBranch,bareRemote,otherClone],{stdio:'ignore'});
+    execFileSync('git',['-C',otherClone,'config','user.email','test@users.noreply.github.com'],{stdio:'ignore'});
+    execFileSync('git',['-C',otherClone,'config','user.name','Test'],{stdio:'ignore'});
+    fs.writeFileSync(path.join(otherClone,'remote-update.md'),'from another repo\n','utf8');
+    execFileSync('git',['-C',otherClone,'add','remote-update.md'],{stdio:'ignore'});
+    execFileSync('git',['-C',otherClone,'commit','-m','feat: remote commit from another machine'],{stdio:'ignore'});
+    execFileSync('git',['-C',otherClone,'push','origin','HEAD'],{stdio:'ignore'});
+
+    // 本地未拉取远端新提交，且工作区又有未提交改动
+    fs.writeFileSync(path.join(plainProj,'helper.js'),'module.exports = 2;\n','utf8');
+    const batchPushRes=await desk.save({action:'batchProjects',op:'gitPush',ids:[p2.id]});
+    assert.equal(batchPushRes.results[0].ok,true,batchPushRes.results[0].detail);
+    assert(batchPushRes.results[0].detail.includes('已自动提交、整合远端并推送'));
+    assert(fs.existsSync(path.join(plainProj,'remote-update.md')),'应已自动拉取整合远端新增文件');
+    assert.equal(fs.readFileSync(path.join(plainProj,'helper.js'),'utf8').trim(),'module.exports = 2;');
+    assert.equal(execFileSync('git',['-C',plainProj,'status','--porcelain'],{encoding:'utf8'}).trim(),'');
+
+    // 验证 4：批量同步前自动拦截未忽略的敏感本地数据库文件，防止静默上传
+    fs.writeFileSync(path.join(plainProj,'secret.sqlite'),'sqlite-bytes','utf8');
+    const blockedBatch=await desk.save({action:'batchProjects',op:'gitPush',ids:[p2.id]});
+    assert.equal(blockedBatch.results[0].ok,false);
+    assert(blockedBatch.results[0].detail.includes('敏感或大文件'));
+    fs.unlinkSync(path.join(plainProj,'secret.sqlite'));
+
+    // 验证 5：远端与本地未提交改动发生真实内容冲突时，本地改动仍先行提交保存，且变基自动安全回滚不留半截状态
+    const curBranch=execFileSync('git',['-C',plainProj,'symbolic-ref','--short','HEAD'],{encoding:'utf8'}).trim();
+    execFileSync('git',['-C',otherClone,'pull','--rebase','origin',curBranch],{stdio:'ignore'});
+    fs.writeFileSync(path.join(otherClone,'index.js'),'console.log("from-remote-conflict");\n','utf8');
+    execFileSync('git',['-C',otherClone,'add','index.js'],{stdio:'ignore'});
+    execFileSync('git',['-C',otherClone,'commit','-m','feat: conflicting remote edit'],{stdio:'ignore'});
+    execFileSync('git',['-C',otherClone,'push','origin','HEAD'],{stdio:'ignore'});
+
+    fs.writeFileSync(path.join(plainProj,'index.js'),'console.log("from-local-uncommitted");\n','utf8');
+    await assert.rejects(
+      desk.save({action:'gitSync',id:p2.id,commitMessage:'feat: local edit before conflict',remoteUrl:'https://github.com/K-An23/PlainToPush'}),
+      /远端分支存在冲突修改.*本地未提交改动已先行保存为本地提交/
+    );
+    assert(!fs.existsSync(path.join(plainProj,'.git','rebase-merge')) && !fs.existsSync(path.join(plainProj,'.git','rebase-apply')),'冲突后应自动回滚变基状态');
+    assert(execFileSync('git',['-C',plainProj,'log','-1','--oneline'],{encoding:'utf8'}).includes('local edit before conflict'));
   }finally{
     delete process.env.ZIAN_TEST_GIT_REMOTE;
   }
@@ -167,7 +224,7 @@ const wait=async()=>{
     vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','public','desk.js'),'utf8'),ctx);
     await new Promise(r=>setTimeout(r,30));
     assert.equal(els.get('error').textContent,'');
-    assert.equal(els.get('app-version').textContent,'v0.4.1');
+    assert.equal(els.get('app-version').textContent,'v0.4.2');
     // 点击「＋ 新增想法」进入类 Obsidian 编辑器，验证工具栏按钮（B 粗体 / I 斜体 / ~~ 删除线 / / 分割线）与预设标签点击无报错
     els.get('add').onclick();
     assert.equal(els.get('error').textContent,'');

@@ -475,8 +475,9 @@ async function openGitSyncModal(project) {
 
   const statusLine = node(box, 'div', '', 'detect-banner');
   node(statusLine, 'span', preview.hasGit ? `分支: ${preview.branch}${preview.headSha ? ' @ ' + preview.headSha : '（尚无提交）'}` : '尚未初始化独立 Git 仓库', 'pill ' + (preview.hasGit ? '' : 'warm'));
-  node(statusLine, 'span', `未提交文件: ${preview.changedCount}`, 'pill muted');
+  node(statusLine, 'span', preview.changedCount > 0 ? `未提交改动: ${preview.changedCount} 项（同步前将先提交）` : '未提交文件: 0', 'pill ' + (preview.changedCount > 0 ? 'warm' : 'muted'));
   if (preview.hasGit) node(statusLine, 'span', `待推送提交: ${preview.unpushedCount}`, 'pill muted');
+  if (preview.behindCount > 0) node(statusLine, 'span', `远端新提交: ${preview.behindCount}（将自动拉取整合）`, 'pill warm');
 
   if (preview.privacyWarnings?.length) {
     const warn = node(box, 'div', '', 'warn-box');
@@ -495,7 +496,7 @@ async function openGitSyncModal(project) {
     node(initRow, 'span', '自动在该文件夹内初始化独立 Git 仓库（git init），并补充基础 .gitignore');
   }
 
-  // 待提交文件勾选与提交说明
+  // 待提交文件勾选与提交说明（有未提交改动时始终默认勾选，确保同步前先完成本地提交）
   let commitCheck = null;
   let commitMsgInput = null;
   if (preview.changedCount > 0 || !preview.hasCommits) {
@@ -504,9 +505,9 @@ async function openGitSyncModal(project) {
     const cRow = node(cBox, 'label', '', 'line');
     commitCheck = node(cRow, 'input', '');
     commitCheck.type = 'checkbox';
-    commitCheck.checked = !preview.hasCommits || preview.unpushedCount === 0;
+    commitCheck.checked = true;
     commitCheck.className = 'card-check';
-    node(cRow, 'strong', `一并暂存并提交当前 ${preview.changedCount} 项本地文件改动`);
+    node(cRow, 'strong', `同步前先暂存并提交当前 ${preview.changedCount} 项本地未提交改动`);
 
     if (preview.changedFiles?.length) {
       const sample = preview.changedFiles.slice(0, 8).map((f) => `${f.status} ${f.file}`).join(' · ');
@@ -571,7 +572,7 @@ async function openGitSyncModal(project) {
         action: 'gitSync',
         id: preview.id,
         initGit: initCheck ? initCheck.checked : true,
-        commitChanges: commitCheck ? commitCheck.checked : false,
+        commitChanges: commitCheck ? commitCheck.checked : true,
         commitMessage: commitMsgInput ? commitMsgInput.value.trim() : '',
         createRepo: createRepoCheck ? createRepoCheck.checked && !remoteUrlInput?.value.trim() : false,
         repoName: repoNameInput ? repoNameInput.value.trim() : '',
@@ -1441,14 +1442,14 @@ function renderBatchBar(visibleItems) {
       showBanner(`✓ 已刷新 ${r.refreshed} 个项目的本地 Git 版本与信息`, 'ok');
     }, 'soft');
 
-    button(actWrap, '☁️ 批量推送已关联 GitHub', async () => {
+    button(actWrap, '☁️ 批量同步已关联 GitHub', async () => {
       if (!ids.length) throw Error('请先勾选项目');
-      if (!confirm(`将对选中的 ${ids.length} 个项目中已关联 GitHub 远端的仓库执行 git push（仅推送本地已提交记录），确认继续？`)) return;
+      if (!confirm(`将对选中的 ${ids.length} 个项目中已关联 GitHub 远端的仓库执行同步（若当前分支有本地未提交改动将先自动提交，远端有新提交时自动拉取整合后再推送），确认继续？`)) return;
       const r = await action({ action: 'batchProjects', op: 'gitPush', ids });
       const okN = (r.results || []).filter((x) => x.ok).length;
       const failList = (r.results || []).filter((x) => !x.ok).map((x) => `${x.title}: ${x.detail}`).slice(0, 3);
       showBanner(
-        `批量推送完成：成功 ${okN}/${r.results.length}` + (failList.length ? `（跳过/未推：${failList.join('；')}）` : ''),
+        `批量同步完成：成功 ${okN}/${r.results.length}` + (failList.length ? `（跳过/未推：${failList.join('；')}）` : ''),
         okN === r.results.length ? 'ok' : 'warn'
       );
     }, 'soft');
