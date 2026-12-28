@@ -788,11 +788,12 @@ async function syncProjectToGithub(b) {
     extraEnv.GIT_TERMINAL_PROMPT = '0';
   }
 
+  let pushResult;
   let integratedMode = ''; // '' | 'rebased' | 'merged-ours'
   const preferLocal = b.conflictStrategy !== 'manual';
 
   try {
-    await runGit(dir, [...netArgs, 'push', '-u', 'origin', branch], extraEnv);
+    pushResult = await runGit(dir, [...netArgs, 'push', '--porcelain', '-u', 'origin', branch], extraEnv);
   } catch (pushErr) {
     const rawOut = `${pushErr.gitOutput || ''}\n${pushErr.message || ''}`;
     const isNonFastForward = /(non-fast-forward|fetch first|not have locally|Updates were rejected)/i.test(rawOut);
@@ -856,10 +857,18 @@ async function syncProjectToGithub(b) {
       integratedMode = 'merged-ours';
     }
 
-    await runGit(dir, [...netArgs, 'push', '-u', 'origin', branch], extraEnv);
+    pushResult = await runGit(dir, [...netArgs, 'push', '--porcelain', '-u', 'origin', branch], extraEnv);
     headSha = gitSyncCmd(dir, ['rev-parse', '--short', 'HEAD']) || headSha;
   }
 
+  const ref = 'refs/heads/' + branch;
+  const expected = gitSyncCmd(dir, ['rev-parse', 'HEAD']);
+  const remote = await runGit(dir, [...netArgs, 'ls-remote', '--refs', 'origin', ref], extraEnv)
+    .catch(() => { throw Error('推送命令已完成，但无法复核远端分支，请稍后重试。'); });
+  if (!expected || remote.stdout !== expected + '\t' + ref) {
+    throw Error('远端分支与本地提交不一致，未确认同步成功。');
+  }
+  const unchanged = /^=\t/m.test(pushResult.stdout);
   // 5) 回写数据库版本、发布状态与同步记录
   invalidateMetaCache(dir);
   const newVer = version(dir) || p.version;
@@ -871,7 +880,7 @@ async function syncProjectToGithub(b) {
   const integrateText = integratedMode === 'merged-ours'
     ? '合并远端历史（本地优先）'
     : (integratedMode === 'rebased' ? '整合远端' : '');
-  const actionDesc = autoCommitted && integrateText
+  const actionDesc = unchanged ? '远端已是最新，无新增推送' : autoCommitted && integrateText
     ? `已自动提交、${integrateText}并推送`
     : autoCommitted
       ? '已自动提交并推送'

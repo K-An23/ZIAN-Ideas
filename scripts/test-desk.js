@@ -119,6 +119,9 @@ const wait=async()=>{
       commitMessage:'feat: first sync test',createRepo:false,
       remoteUrl:'https://github.com/K-An23/PlainToPush'
     })).syncResult;
+    assert(syncOut.status.includes('推送'));
+    const again = await desk.save({action:'gitSync',id:p2.id,remoteUrl:'https://github.com/K-An23/PlainToPush'});
+    assert(again.syncResult.status.includes('远端已是最新'));
     assert.equal(syncOut.github,'https://github.com/K-An23/PlainToPush');
     assert(fs.existsSync(path.join(plainProj,'.gitignore')));
     const remoteLog=execFileSync('git',['-C',bareRemote,'log','--all','--oneline'],{encoding:'utf8'}).trim();
@@ -336,7 +339,7 @@ const wait=async()=>{
     vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','public','desk.js'),'utf8'),ctx);
     await new Promise(r=>setTimeout(r,40));
     assert.equal(els.get('error').textContent,'');
-    assert.equal(els.get('app-version').textContent,'v0.5.2');
+    assert.equal(els.get('app-version').textContent,'v0.5.3');
     // 「想法」页顶部冗余大横幅与旧筛选栏已自动隐藏，直接铺开类 Obsidian 工作台
     assert.equal(els.get('desk-chrome').hidden,true);
     assert.equal(els.get('hero-box').hidden,true);

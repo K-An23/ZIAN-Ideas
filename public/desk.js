@@ -116,8 +116,20 @@ async function action(data, autoRefresh = true) {
   return out;
 }
 
+let bannerTimer;
 function showBanner(text, kind = 'ok', undoLabel = '', onUndo = null) {
-  bannerInfo = { text, kind, undoLabel, onUndo };
+  clearTimeout(bannerTimer);
+  const info = bannerInfo = { text, kind, undoLabel, onUndo };
+  bannerTimer = setTimeout(() => {
+    if (bannerInfo !== info) return;
+    const bar = el('banner-slot')?.firstElementChild;
+    const finish = () => {
+      if (bannerInfo === info) { bannerInfo = null; renderBanner(); }
+    };
+    if (!bar?.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return finish();
+    bar.animate([{opacity:1}, {opacity:0, transform:'translateY(-12px)'}],
+      {duration:240, easing:'ease-out', fill:'forwards'}).finished.then(finish, finish);
+  }, onUndo ? 12000 : kind === 'ok' ? 4200 : 8000);
   renderBanner();
 }
 
@@ -137,7 +149,7 @@ function renderBanner() {
       await fn();
     }, 'primary');
   }
-  button(right, '关闭', () => { bannerInfo = null; renderBanner(); }, 'ghost');
+  bar.setAttribute('role', 'status');
 }
 
 function exitBatchMode() {
@@ -615,7 +627,7 @@ async function openGitSyncModal(project) {
         remoteUrl: remoteUrlInput ? remoteUrlInput.value.trim() : preview.remoteUrl,
       });
       el('editor').close();
-      showBanner(`✓ 已成功同步到 GitHub：${res.syncResult.github}（${res.syncResult.status}）`, 'ok');
+      showBanner(`✓ ${res.syncResult.github}（${res.syncResult.status}）`, 'ok');
     } catch (e) {
       el('invalid').textContent = e.message;
     } finally {
