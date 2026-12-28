@@ -766,7 +766,7 @@ async function syncProjectToGithub(b) {
     await runGit(dir, ['remote', 'set-url', 'origin', cleanCloneUrl]);
   }
 
-  // 4) 执行 git push（若远端同分支已有新提交导致 non-fast-forward，在工作区干净时自动 pull --rebase 整合后再推送）
+  // 4) 执行 git push（若远端同分支已有新提交或独立初始提交导致 non-fast-forward，自动先尝试线性变基；遇到无共同祖先或冲突时默认采用本地优先合并，保留远端独有文件且无需强推）
   const netArgs = [];
   const localProxy = await network.proxy();
   if (localProxy) netArgs.push('-c', `http.proxy=http://${localProxy}`, '-c', `https.proxy=http://${localProxy}`);
@@ -777,7 +777,9 @@ async function syncProjectToGithub(b) {
     extraEnv.GIT_TERMINAL_PROMPT = '0';
   }
 
-  let integratedRemote = false;
+  let integratedMode = ''; // '' | 'rebased' | 'merged-ours'
+  const preferLocal = b.conflictStrategy !== 'manual';
+
   try {
     await runGit(dir, [...netArgs, 'push', '-u', 'origin', branch], extraEnv);
   } catch (pushErr) {
@@ -789,13 +791,58 @@ async function syncProjectToGithub(b) {
       throw Error('远端分支包含本地尚无的新提交，且当前仍有未提交的本地修改；请勾选“同步前先提交本地改动”后再同步');
     }
 
-    try {
-      await runGit(dir, [...netArgs, 'pull', '--rebase', 'origin', branch], extraEnv);
-      integratedRemote = true;
-    } catch (pullErr) {
-      await runGit(dir, ['rebase', '--abort']).catch(() => {});
+    await runGit(dir, [...netArgs, 'fetch', 'origin', branch], extraEnv);
+    const hasCommonBase = Boolean(gitSyncCmd(dir, ['merge-base', 'HEAD', 'FETCH_HEAD']));
+
+    let resolved = false;
+    if (hasCommonBase) {
+      try {
+        await runGit(dir, ['rebase', 'FETCH_HEAD'], extraEnv);
+        integratedMode = 'rebased';
+        resolved = true;
+      } catch (rebaseErr) {
+        await runGit(dir, ['rebase', '--abort']).catch(() => {});
+        if (!preferLocal) {
+          const savedNote = autoCommitted ? '（本地未提交改动已先行保存为本地提交）' : '';
+          throw Error(`远端分支存在冲突修改，自动线性变基未通过，已安全回滚变基状态${savedNote}。可开启“冲突时以本地最新代码为准自动合并”或在终端手动处理：${rebaseErr.message}`);
+        }
+      }
+    } else if (!preferLocal) {
       const savedNote = autoCommitted ? '（本地未提交改动已先行保存为本地提交）' : '';
-      throw Error(`远端分支存在冲突修改，自动拉取整合未通过，已安全回滚变基状态${savedNote}。请在终端解决冲突后再推送：${pullErr.message}`);
+      throw Error(`远端仓库与本地仓库为独立初始化的无共同祖先历史${savedNote}；请勾选“远端分叉或独立建仓时自动合并（本地优先）”后再同步`);
+    }
+
+    if (!resolved) {
+      try {
+        await runGit(dir, [
+          'merge', '--allow-unrelated-histories', '--no-edit', '-X', 'ours',
+          '-m', 'chore: merge remote history (prefer local updates)',
+          'FETCH_HEAD',
+        ], extraEnv);
+      } catch (mergeErr) {
+        const curGitDir = resolveGitDir(dir);
+        const inMerge = curGitDir && fs.existsSync(path.join(curGitDir, 'MERGE_HEAD'));
+        if (!inMerge) throw mergeErr;
+        try {
+          const unmerged = gitPorcelainLines(dir).filter((l) => /^(UU|AA|DD|AU|UA|DU|UD)/.test(l.slice(0, 2)));
+          if (!unmerged.length) throw mergeErr;
+          for (const line of unmerged) {
+            const code = line.slice(0, 2);
+            const relFile = parsePorcelainFile(line);
+            if (code === 'DU' || code === 'DD') {
+              await runGit(dir, ['rm', '-f', '--', relFile], extraEnv);
+            } else {
+              await runGit(dir, ['checkout', '--ours', '--', relFile], extraEnv);
+              await runGit(dir, ['add', '--', relFile], extraEnv);
+            }
+          }
+          await runGit(dir, ['commit', '--no-edit', '-m', 'chore: merge remote history (prefer local updates)'], extraEnv);
+        } catch (fallbackErr) {
+          await runGit(dir, ['merge', '--abort']).catch(() => {});
+          throw Error(`自动合并远端历史失败（已安全回滚合并状态）：${fallbackErr.message}`);
+        }
+      }
+      integratedMode = 'merged-ours';
     }
 
     await runGit(dir, [...netArgs, 'push', '-u', 'origin', branch], extraEnv);
@@ -810,12 +857,15 @@ async function syncProjectToGithub(b) {
   const updatedProj = db.prepare('SELECT * FROM projects WHERE id=?').get(p.id);
   record(updatedProj, '登记', newVer);
   record(updatedProj, '本地', newVer);
-  const actionDesc = autoCommitted && integratedRemote
-    ? '已自动提交、整合远端并推送'
+  const integrateText = integratedMode === 'merged-ours'
+    ? '合并远端历史（本地优先）'
+    : (integratedMode === 'rebased' ? '整合远端' : '');
+  const actionDesc = autoCommitted && integrateText
+    ? `已自动提交、${integrateText}并推送`
     : autoCommitted
       ? '已自动提交并推送'
-      : integratedRemote
-        ? '已整合远端并推送'
+      : integrateText
+        ? `已${integrateText}并推送`
         : '已推送';
   const statusMsg = `${actionDesc} ${branch}@${headSha}${visibilityLabel}`;
   db.prepare('INSERT INTO inventory(project,sync,status) VALUES(?,?,?) ON CONFLICT(project) DO UPDATE SET sync=excluded.sync,status=excluded.status')
@@ -828,7 +878,8 @@ async function syncProjectToGithub(b) {
     version: newVer,
     status: statusMsg,
     autoCommitted,
-    integratedRemote,
+    integratedRemote: Boolean(integratedMode),
+    integratedMode,
   };
 }
 

@@ -10,6 +10,7 @@ const { officialSource, officialEntries } = feeds;
 const watch = require('./watch');
 const network = require('./network');
 const projects = require('./projects');
+const notes = require('./notes');
 
 db.exec(`
  CREATE TABLE IF NOT EXISTS projects(
@@ -463,6 +464,7 @@ function state() {
   return {
     appVersion: require('../package.json').version,
     ...projects.list(),
+    noteTree: notes.tree(),
     obsidianDir: store.getSettingString('obsidian.dir', ''),
     reports,
     decision: watch.decision(reports),
@@ -484,6 +486,31 @@ async function save(b) {
   if (b.action === 'rate') return watch.rate(b);
   if (b.action === 'reconcile') return watch.reconcile(b.id || 0);
   if (PROJECT_ACTIONS.has(b.action)) return projects.save(b);
+
+  if (b.action === 'noteTree') return { noteTree: notes.tree() };
+  if (b.action === 'noteRead') return { note: notes.readNote(b) };
+  if (b.action === 'noteSave') return { saved: notes.saveNote(b) };
+  if (b.action === 'noteCreate') return notes.createNote(b);
+  if (b.action === 'noteCreateFolder') return notes.createFolder(b);
+  if (b.action === 'noteRename') return notes.renameEntry(b);
+  if (b.action === 'noteMove') return notes.moveNote(b);
+  if (b.action === 'noteDelete') return notes.deleteEntry(b);
+  if (b.action === 'noteTagSave') return notes.saveTag(b);
+  if (b.action === 'noteTagDelete') return notes.deleteTag(b);
+  if (b.action === 'noteTagBind') return notes.bindTagObsidian(b);
+  if (b.action === 'openNotePath') {
+    const target = String(b.targetPath || '').trim();
+    if (!target || !fs.existsSync(target)) throw Error('目标路径不存在');
+    if (!process.env.ZIAN_NO_DIALOG) {
+      const resolved = path.resolve(target);
+      const isDir = fs.statSync(resolved).isDirectory();
+      const args = isDir ? [resolved] : [`/select,${resolved}`];
+      const child = spawn('explorer.exe', args, { detached: true, windowsHide: false, stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
+    }
+    return { opened: true };
+  }
 
   if (b.action === 'obsidianSettings') {
     const raw = String(b.dir || '').trim().replace(/^["']|["']$/g, '');

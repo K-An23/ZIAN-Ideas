@@ -15,7 +15,7 @@ const bytes = (f) => (fs.existsSync(f) ? fs.statSync(f).size : -1);
 
 console.log('=== 各文件真实规模 ===');
 const FILES = [
-  'src/projects.js', 'src/feeds.js', 'src/network.js', 'src/watch.js', 'scripts/test-desk.js',
+  'src/projects.js', 'src/notes.js', 'src/feeds.js', 'src/network.js', 'src/watch.js', 'scripts/test-desk.js',
   'src/desk.js', 'public/desk.js', 'public/desk.html', 'bin/notice.ps1',
   'src/server.js', 'src/store.js', 'src/extract.js', 'src/executor.js',
   'src/bus.js', 'src/artifacts.js', 'src/config.js', 'src/engine.js',

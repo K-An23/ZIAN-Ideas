@@ -167,7 +167,7 @@ const wait=async()=>{
     assert(blockedBatch.results[0].detail.includes('敏感或大文件'));
     fs.unlinkSync(path.join(plainProj,'secret.sqlite'));
 
-    // 验证 5：远端与本地未提交改动发生真实内容冲突时，本地改动仍先行提交保存，且变基自动安全回滚不留半截状态
+    // 验证 5：冲突时若显式指定 conflictStrategy='manual'，本地未提交改动仍先提交保存并安全回滚变基；默认策略则自动以本地优先合并推送
     const curBranch=execFileSync('git',['-C',plainProj,'symbolic-ref','--short','HEAD'],{encoding:'utf8'}).trim();
     execFileSync('git',['-C',otherClone,'pull','--rebase','origin',curBranch],{stdio:'ignore'});
     fs.writeFileSync(path.join(otherClone,'index.js'),'console.log("from-remote-conflict");\n','utf8');
@@ -177,17 +177,115 @@ const wait=async()=>{
 
     fs.writeFileSync(path.join(plainProj,'index.js'),'console.log("from-local-uncommitted");\n','utf8');
     await assert.rejects(
-      desk.save({action:'gitSync',id:p2.id,commitMessage:'feat: local edit before conflict',remoteUrl:'https://github.com/K-An23/PlainToPush'}),
+      desk.save({action:'gitSync',id:p2.id,conflictStrategy:'manual',commitMessage:'feat: local edit before conflict',remoteUrl:'https://github.com/K-An23/PlainToPush'}),
       /远端分支存在冲突修改.*本地未提交改动已先行保存为本地提交/
     );
     assert(!fs.existsSync(path.join(plainProj,'.git','rebase-merge')) && !fs.existsSync(path.join(plainProj,'.git','rebase-apply')),'冲突后应自动回滚变基状态');
     assert(execFileSync('git',['-C',plainProj,'log','-1','--oneline'],{encoding:'utf8'}).includes('local edit before conflict'));
+
+    // 默认策略（conflictStrategy='ours'）可直接合并冲突并以本地最新文件为准完成推送
+    const autoMerged=(await desk.save({action:'gitSync',id:p2.id,remoteUrl:'https://github.com/K-An23/PlainToPush'})).syncResult;
+    assert.equal(autoMerged.integratedMode,'merged-ours');
+    assert(fs.readFileSync(path.join(plainProj,'index.js'),'utf8').includes('from-local-uncommitted'));
+
+    // 验证 6：复现 ClipLeaf 场景——远端仓库与本地仓库分别独立 git init（无共同祖先 root 冲突 + 二进制文件冲突 + 远端独有 LICENSE）
+    const unrelatedRemote=path.join(dir,'unrelated-bare.git');
+    const remoteSeed=path.join(dir,'UnrelatedSeed');
+    const localIndep=path.join(dir,'ClipLeafSim');
+    fs.mkdirSync(unrelatedRemote,{recursive:true});
+    fs.mkdirSync(remoteSeed,{recursive:true});
+    fs.mkdirSync(localIndep,{recursive:true});
+    execFileSync('git',['-C',unrelatedRemote,'init','--bare','-b','main'],{stdio:'ignore'});
+    execFileSync('git',['-C',remoteSeed,'init','-b','main'],{stdio:'ignore'});
+    execFileSync('git',['-C',remoteSeed,'config','user.email','t@e.com'],{stdio:'ignore'});
+    execFileSync('git',['-C',remoteSeed,'config','user.name','T'],{stdio:'ignore'});
+    fs.writeFileSync(path.join(remoteSeed,'README.md'),'# Old Public Release\n','utf8');
+    fs.writeFileSync(path.join(remoteSeed,'LICENSE'),'MIT License\n','utf8');
+    fs.writeFileSync(path.join(remoteSeed,'app.ico'),Buffer.from([0,1,2,3,0,9]));
+    execFileSync('git',['-C',remoteSeed,'add','-A'],{stdio:'ignore'});
+    execFileSync('git',['-C',remoteSeed,'commit','-m','Prepare public release'],{stdio:'ignore'});
+    execFileSync('git',['-C',remoteSeed,'remote','add','origin',unrelatedRemote],{stdio:'ignore'});
+    execFileSync('git',['-C',remoteSeed,'push','-u','origin','main'],{stdio:'ignore'});
+
+    execFileSync('git',['-C',localIndep,'init','-b','main'],{stdio:'ignore'});
+    execFileSync('git',['-C',localIndep,'config','user.email','t@e.com'],{stdio:'ignore'});
+    execFileSync('git',['-C',localIndep,'config','user.name','T'],{stdio:'ignore'});
+    fs.writeFileSync(path.join(localIndep,'README.md'),'# ClipLeaf v1.4.0 Latest\n','utf8');
+    fs.writeFileSync(path.join(localIndep,'app.ico'),Buffer.from([0,7,8,9,0,5]));
+    execFileSync('git',['-C',localIndep,'add','-A'],{stdio:'ignore'});
+    execFileSync('git',['-C',localIndep,'commit','-m','chore: local independent root'],{stdio:'ignore'});
+    fs.writeFileSync(path.join(localIndep,'VERSION'),'1.4.0\n','utf8'); // 还有未提交本地文件
+
+    const pUnrel=await desk.save({action:'project',location:localIndep});
+    process.env.ZIAN_TEST_GIT_REMOTE=unrelatedRemote;
+    const unrelSync=(await desk.save({
+      action:'gitSync',id:pUnrel.id,commitMessage:'chore: add VERSION',
+      remoteUrl:'https://github.com/K-An23/ClipLeafSim'
+    })).syncResult;
+    assert.equal(unrelSync.autoCommitted,true);
+    assert.equal(unrelSync.integratedMode,'merged-ours');
+    assert(fs.existsSync(path.join(localIndep,'LICENSE')),'应保留远端独有 LICENSE 文件');
+    assert(fs.readFileSync(path.join(localIndep,'README.md'),'utf8').includes('v1.4.0 Latest'),'冲突文件应以本地最新代码为准');
+    assert.equal(fs.readFileSync(path.join(localIndep,'app.ico'))[1],7,'二进制冲突应保留本地最新版本');
+    await desk.save({action:'removeProject',id:pUnrel.id});
   }finally{
     delete process.env.ZIAN_TEST_GIT_REMOTE;
   }
   await desk.save({action:'removeProject',id:p2.id});
 
-  // 前端 desk.js 类 Obsidian 想法编辑器 DOM 运行与快捷工具栏实测（防 createElement 标签名报错回归）
+  // 单标签彩色文件树 + 按标签并集直连 Obsidian 路径 + 双链/大纲/回收站验证
+  {
+    require('../src/notes').ensureMigrated(true);
+    const tree0=desk.state().noteTree;
+    const projTag=tree0.tags.find(t=>t.name==='项目构思');
+    const devTag=tree0.tags.find(t=>t.name==='待开发构思');
+    assert(projTag && projTag.color==='green','「项目构思」默认必须为绿色');
+    // 此前在 store 中留存的一条多标签想法（待开发构思, 检索, 重点项目）应已自动单标迁移至首标签「待开发构思」
+    assert(devTag.noteCount>=1,'历史多标签想法应自动取首标签迁移进文件树');
+
+    // 在「项目构思」下新建子文件夹与笔记，校验单标签落盘与双链提取
+    await desk.save({action:'noteCreateFolder',tagId:projTag.id,name:'核心模块'});
+    const createdNote=(await desk.save({
+      action:'noteCreate',tagId:projTag.id,folder:'核心模块',title:'工作台架构设计',
+      body:'# 总体方案\n\n关联参考 [[本地代码检索构思]]\n\n- [ ] 完成文件树同步\n'
+    })).note;
+    assert.equal(createdNote.tagName,'项目构思');
+    assert.equal(createdNote.relPath,'核心模块/工作台架构设计.md');
+    const blocksSplit=g.ZianMarkdown.splitBlocks(createdNote.body);
+    assert.equal(blocksSplit.length,3);
+    assert.equal(g.ZianMarkdown.extractHeadings(createdNote.body)[0].text,'总体方案');
+
+    // 将「项目构思」绑定到一个已含有其他 Obsidian 笔记的外部目录，验证「取并集 + 原地直连读写」
+    const extObsDir=path.join(dir,'ObsidianProjectVault');
+    fs.mkdirSync(extObsDir,{recursive:true});
+    fs.writeFileSync(path.join(extObsDir,'Obsidian原有笔记.md'),'# 原有内容\n来自 Obsidian 侧已存在的文档。\n','utf8');
+    fs.writeFileSync(path.join(extObsDir,'核心模块_同名测试.md'),'obsidian version','utf8');
+    await desk.save({action:'noteCreate',tagId:projTag.id,title:'核心模块_同名测试',body:'local different version'});
+
+    const bindRes=await desk.save({action:'noteTagBind',id:projTag.id,obsidianPath:extObsDir});
+    assert.equal(bindRes.obsidianPath,extObsDir);
+    // 并集校验：1) 本地「核心模块/工作台架构设计.md」已考入 Obsidian 目录；2) Obsidian 原有笔记保留并在树中可见；3) 同名异文笔记安全合并另存
+    assert(fs.existsSync(path.join(extObsDir,'核心模块','工作台架构设计.md')));
+    assert(fs.existsSync(path.join(extObsDir,'Obsidian原有笔记.md')));
+    assert.equal(bindRes.unionStats.conflictMerged,1);
+    assert(bindRes.totalInTag>=4);
+
+    // 原地直连读写校验：在工作台修改正文后，Obsidian 磁盘文件立即同步更新（零延迟同一文件）
+    await desk.save({action:'noteSave',tagId:projTag.id,relPath:'Obsidian原有笔记.md',body:'# 原有内容\n已从工作台原地更新。'});
+    assert(fs.readFileSync(path.join(extObsDir,'Obsidian原有笔记.md'),'utf8').includes('已从工作台原地更新'));
+
+    // 跨标签移动笔记（单笔记单标签切换）：从「项目构思」移到「待开发构思」，原 Obsidian 目录移除、新标签目录落盘且 YAML 标签更新
+    const moved=await desk.save({action:'noteMove',fromTagId:projTag.id,relPath:'Obsidian原有笔记.md',toTagId:devTag.id});
+    assert.equal(moved.tagName,'待开发构思');
+    assert(!fs.existsSync(path.join(extObsDir,'Obsidian原有笔记.md')));
+    assert(fs.readFileSync(moved.filepath,'utf8').includes('- 待开发构思'));
+
+    // 删除移入 .trash 回收站校验
+    const delRes=await desk.save({action:'noteDelete',tagId:devTag.id,relPath:moved.relPath});
+    assert(fs.existsSync(delRes.trashedTo));
+  }
+
+  // 前端 desk.js 类 Obsidian 一体式文件树 + Live Preview 实时预览工作台 DOM 实测
   {
     const vm=require('node:vm');
     const els=new Map();
@@ -195,64 +293,75 @@ const wait=async()=>{
       if(!/^[a-zA-Z][a-zA-Z0-9-]*$/.test(tag)) throw Error('非法 HTML 标签名: '+tag);
       const n={
         tagName:tag.toUpperCase(),className:'',textContent:'',innerHTML:'',value:'',hidden:false,disabled:false,
-        style:{},dataset:{},children:[],open:false,selectionStart:0,selectionEnd:0,
-        append(c){if(typeof c==='object')this.children.push(c);},
+        style:{setProperty(){}},dataset:{},children:[],open:false,selectionStart:0,selectionEnd:0,
+        append(c){if(typeof c==='object'){c.parentNode=this;this.children.push(c);}},
+        removeChild(c){this.children=this.children.filter(x=>x!==c);},
+        remove(){if(this.parentNode)this.parentNode.removeChild(this);},
         replaceChildren(){this.children=[];this.innerHTML='';},
         querySelectorAll(){return [];},
         querySelector(){return null;},
         showModal(){this.open=true;},
         close(){this.open=false;},
         focus(){},
+        select(){},
         setRangeText(rep,s,e){this.value=this.value.slice(0,s)+rep+this.value.slice(e);},
         classList:{add(){},remove(){},toggle(){},contains(){return false;}},
       };
       return n;
     }
-    for(const id of ['app-version','tabs','date','title','intro','hero-actions','toolbar','filters','search','batch-btn','settings','add','banner-slot','batch-slot','error','view','editor','form','caption','subcaption','modal-x','fields','invalid','cancel','save','drawer','drawer-kicker','close','detail']){
+    for(const id of ['app-version','tabs','date','hero-box','title','intro','hero-actions','toolbar','filters','search','batch-btn','settings','add','banner-slot','batch-slot','error','view','editor','form','caption','subcaption','modal-x','fields','invalid','cancel','save','drawer','drawer-kicker','close','detail']){
       els.set(id,mkNode(id==='editor'||id==='drawer'?'dialog':id==='form'?'form':'div'));
     }
+    const bodyNode=mkNode('body');
     const ctx={
-      window:{ZianMarkdown:g.ZianMarkdown},ZianMarkdown:g.ZianMarkdown,
+      window:{ZianMarkdown:g.ZianMarkdown,innerWidth:1440,innerHeight:900,addEventListener(){}},
+      ZianMarkdown:g.ZianMarkdown,
+      navigator:{clipboard:{writeText(){}}},
       location:{hash:'#ideas'},
-      document:{hidden:false,getElementById:id=>els.get(id)||null,createElement:mkNode,createTextNode:s=>({text:s}),querySelector:()=>null},
-      fetch:async u=>({ok:true,status:200,json:async()=>u.includes('/api/ideas')?{obsidianDir:'',ideas:[{id:1,title:'测试想法',body:'初始内容',tags:'待开发构思',updated_at:new Date().toISOString()}]}:desk.state()}),
+      document:{hidden:false,body:bodyNode,getElementById:id=>els.get(id)||null,createElement:mkNode,createTextNode:s=>({text:s}),querySelector:()=>null,addEventListener(){}},
+      fetch:async(u,opts)=>{
+        if(opts?.method==='POST'){
+          const b=JSON.parse(opts.body||'{}');
+          const out=await desk.save(b);
+          return {ok:true,status:200,json:async()=>({ok:true,...out})};
+        }
+        return {ok:true,status:200,json:async()=>desk.state()};
+      },
       requestAnimationFrame:fn=>{fn();return 1;},cancelAnimationFrame:()=>{},
-      setInterval:()=>({unref(){}}),clearInterval:()=>{},confirm:()=>true,prompt:()=>'新标签',
+      setTimeout:fn=>{fn();return 1;},clearTimeout:()=>{},
+      setInterval:()=>({unref(){}}),clearInterval:()=>{},confirm:()=>true,prompt:()=>'子目录测试',
       FormData:function(){return [];},URL,Date,Math,Set,Map,Error,Number,String,Boolean,Object,Array,JSON,Promise,encodeURIComponent,
     };
     ctx.globalThis=ctx;
     vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','public','desk.js'),'utf8'),ctx);
-    await new Promise(r=>setTimeout(r,30));
+    await new Promise(r=>setTimeout(r,40));
     assert.equal(els.get('error').textContent,'');
-    assert.equal(els.get('app-version').textContent,'v0.4.2');
-    // 点击「＋ 新增想法」进入类 Obsidian 编辑器，验证工具栏按钮（B 粗体 / I 斜体 / ~~ 删除线 / / 分割线）与预设标签点击无报错
-    els.get('add').onclick();
-    assert.equal(els.get('error').textContent,'');
-    const studio=els.get('view').children[0];
-    assert(studio && studio.className==='obsidian-studio');
+    assert.equal(els.get('app-version').textContent,'v0.5.0');
+    // 「想法」页顶部冗余大横幅与旧筛选栏已自动隐藏，直接铺开类 Obsidian 工作台
+    assert.equal(els.get('hero-box').hidden,true);
+    assert.equal(els.get('toolbar').hidden,true);
+    const ws=els.get('view').children[0];
+    assert(ws && ws.className.includes('obs-workspace'));
     const findButtons=(root,out=[])=>{
       if(root.tagName==='BUTTON') out.push(root);
       for(const c of root.children||[]) findButtons(c,out);
       return out;
     };
-    const findTag=(root,t)=>{
-      if(root.tagName===t) return root;
-      for(const c of root.children||[]){const f=findTag(c,t);if(f)return f;}
-      return null;
+    const findByClass=(root,cls,out=[])=>{
+      if(String(root.className||'').split(/\s+/).includes(cls)) out.push(root);
+      for(const c of root.children||[]) findByClass(c,cls,out);
+      return out;
     };
-    const btns=findButtons(studio);
-    for(const expected of ['B 粗体','I 斜体','~~ 删除线','/ 分割线','H1','• 列表','☑ 待办','代码块','🔗 链接','[[双链]]']){
-      assert(btns.some(b=>b.textContent===expected),'缺少快捷按钮: '+expected);
+    const btns=findButtons(ws);
+    for(const expected of ['＋笔记','＋目录','＋标签','实时预览','源码','阅读','大纲']){
+      assert(btns.some(b=>b.textContent===expected),'缺少 Obsidian 工作台核心控件: '+expected);
     }
-    const ta=findTag(studio,'TEXTAREA');
-    btns.find(b=>b.textContent==='B 粗体').onclick();
-    assert(ta.value.includes('**重点文字**'));
-    ta.selectionStart=ta.selectionEnd=ta.value.length;
-    btns.find(b=>b.textContent==='I 斜体').onclick();
-    assert(ta.value.includes('*斜体文字*'));
-    const tagBtn=btns.find(b=>b.textContent.includes('待开发构思'));
-    assert(tagBtn);
-    tagBtn.onclick();
+    // Live Preview 块点击后原地展开为 textarea 编辑源码
+    const lpBlocks=findByClass(ws,'lp-block');
+    assert(lpBlocks.length>=1);
+    lpBlocks[0].onclick();
+    const activeTa=findByClass(ws,'lp-textarea')[0];
+    assert(activeTa,'点击块后应原地展开 Live Preview 源码输入框');
     assert.equal(els.get('error').textContent,'');
   }
   assert.equal(feeds.canonical('https://example.org/a/?utm_medium=x#s'),'https://example.org/a');

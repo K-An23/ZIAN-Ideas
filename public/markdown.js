@@ -218,5 +218,125 @@
     return { prose, json, jsonRaw: m[1].trim() };
   }
 
-  global.ZianMarkdown = { renderMarkdown, renderInline, safeUrl, splitConclusion, escapeHtml: esc };
+  /**
+   * 将 Markdown 文本拆分为逻辑块（供类 Obsidian Live Preview 逐块原地展开源码/渲染排版使用）。
+   * 返回 [{ raw, kind, level?, startLine }]，通过 blocks.map(b => b.raw).join('\n\n') 可稳定还原标准 Markdown。
+   */
+  function splitBlocks(src) {
+    const text = String(src ?? '').replace(/\r\n?/g, '\n');
+    if (!text.trim()) return [{ raw: '', kind: 'paragraph', startLine: 0 }];
+
+    const lines = text.split('\n');
+    const blocks = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+
+      // 跳过块间空行
+      if (!line.trim()) {
+        i += 1;
+        continue;
+      }
+
+      const startLine = i;
+
+      // 1) 围栏代码块 ```
+      const fenceM = line.match(/^(\s*`{3,})([\w+#.-]*)\s*$/);
+      if (fenceM) {
+        const fence = fenceM[1].trim();
+        const buf = [line];
+        i += 1;
+        while (i < lines.length) {
+          buf.push(lines[i]);
+          if (lines[i].trim().startsWith(fence)) { i += 1; break; }
+          i += 1;
+        }
+        blocks.push({ raw: buf.join('\n'), kind: 'code', startLine });
+        continue;
+      }
+
+      // 2) 标题 # ~ ######
+      const hM = line.match(/^(#{1,6})\s+(.*)$/);
+      if (hM) {
+        blocks.push({ raw: line, kind: 'heading', level: hM[1].length, startLine });
+        i += 1;
+        continue;
+      }
+
+      // 3) 水平分割线 --- / ***
+      if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+        blocks.push({ raw: line, kind: 'hr', startLine });
+        i += 1;
+        continue;
+      }
+
+      // 4) 引用块 / Obsidian Callout (> [!IDEA] ...)
+      if (/^\s*>\s?/.test(line)) {
+        const buf = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          buf.push(lines[i]);
+          i += 1;
+        }
+        blocks.push({ raw: buf.join('\n'), kind: 'quote', startLine });
+        continue;
+      }
+
+      // 5) Markdown 表格
+      if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
+        const buf = [line, lines[i + 1]];
+        i += 2;
+        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) {
+          buf.push(lines[i]);
+          i += 1;
+        }
+        blocks.push({ raw: buf.join('\n'), kind: 'table', startLine });
+        continue;
+      }
+
+      // 6) 列表与待办清单（连续列表项归为同一逻辑块，便于回车续写与 Tab 缩进）
+      if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) {
+        const buf = [];
+        while (i < lines.length && (/^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i]) || (buf.length && /^\s{2,}\S/.test(lines[i])))) {
+          buf.push(lines[i]);
+          i += 1;
+        }
+        blocks.push({ raw: buf.join('\n'), kind: 'list', startLine });
+        continue;
+      }
+
+      // 7) 普通段落（直到空行或遇到特殊块起始行）
+      const buf = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^(\s*`{3,}|#{1,6}\s+|\s*([-*_])\2{2,}\s*$|\s*>\s?|\s*(?:[-*+]|\d+[.)])\s+)/.test(lines[i]) &&
+        !(/^\s*\|.*\|\s*$/.test(lines[i]) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1]))
+      ) {
+        buf.push(lines[i]);
+        i += 1;
+      }
+      blocks.push({ raw: buf.join('\n'), kind: 'paragraph', startLine });
+    }
+
+    return blocks.length ? blocks : [{ raw: '', kind: 'paragraph', startLine: 0 }];
+  }
+
+  /** 提取文档大纲（跳过围栏代码块中的 # 注释） */
+  function extractHeadings(src) {
+    const blocks = splitBlocks(src);
+    const out = [];
+    blocks.forEach((b, idx) => {
+      if (b.kind === 'heading') {
+        const m = b.raw.match(/^(#{1,6})\s+(.*)$/);
+        if (m) {
+          const clean = m[2].replace(/[*_~`=]/g, '').replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t, a) => a || t).trim();
+          if (clean) out.push({ level: m[1].length, text: clean, blockIndex: idx, line: b.startLine });
+        }
+      }
+    });
+    return out;
+  }
+
+  global.ZianMarkdown = { renderMarkdown, renderInline, safeUrl, splitConclusion, splitBlocks, extractHeadings, escapeHtml: esc };
 })(typeof window !== 'undefined' ? window : globalThis);

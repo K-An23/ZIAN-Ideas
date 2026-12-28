@@ -206,7 +206,11 @@ async function handleApi(req, res, url) {
       const body = await readBody(req);
       const out = await desk.save(body);
       const extra = out && typeof out === 'object' && !('changes' in out && 'lastInsertRowid' in out) ? out : {};
-      const readOnlyActions = new Set(['pickFolder', 'inspectFolder', 'gitPreview', 'obsidianScan', 'githubTest', 'open', 'openObsidianFile']);
+      const readOnlyActions = new Set([
+        'pickFolder', 'inspectFolder', 'gitPreview', 'obsidianScan', 'githubTest', 'open', 'openObsidianFile',
+        'noteTree', 'noteRead', 'noteSave', 'noteCreate', 'noteCreateFolder', 'noteRename', 'noteMove',
+        'noteDelete', 'noteTagSave', 'noteTagDelete', 'noteTagBind', 'openNotePath',
+      ]);
       const nextState = readOnlyActions.has(body?.action) ? undefined : desk.state();
       return json(res,200,{ok:true,...extra,...(nextState ? {deskState: nextState} : {})});
     } catch (err) {return error(res,400,err.message);}
