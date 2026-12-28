@@ -1,4 +1,4 @@
-# ZIAN Ideas · 0.5.0
+# ZIAN Ideas · 0.5.1
 
 本机优先的项目维护工作台、类 Obsidian 灵感笔记和独立的公开热点订阅。Windows 下使用 Node.js 22.5 以上版本，运行 `bin/start.cmd` 后打开 [工作台](http://127.0.0.1:8787/)。无需安装任何 npm 依赖。
 

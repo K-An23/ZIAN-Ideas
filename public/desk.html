@@ -33,6 +33,7 @@
   --font-sans: "Segoe UI Variable Text", "Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
   --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, "Noto Sans SC", monospace;
 }
+html { scrollbar-gutter: stable; }
 * { box-sizing: border-box; }
 body {
   margin: 0;
@@ -44,31 +45,27 @@ body {
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
-main { max-width: 1220px; margin: 0 auto; padding: 0 32px 96px; }
-body.is-notes-workspace { overflow: hidden; }
+main {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 0 28px 40px;
+}
 body.is-notes-workspace main {
-  max-width: 1520px;
-  padding: 0 22px 14px;
-  height: 100dvh;
-  display: flex;
-  flex-direction: column;
+  padding-bottom: 16px;
 }
-body.is-notes-workspace header {
-  padding: 12px 0 10px;
-  margin-bottom: 10px;
-  flex-shrink: 0;
-}
-body.is-notes-workspace #view.notes-mode {
+#view.notes-mode {
   display: block;
-  flex: 1;
-  min-height: 0;
+}
+@keyframes paneFade {
+  from { opacity: 0.65; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 header, nav, .line, .tools, footer { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 header {
-  padding: 22px 0 16px;
+  padding: 16px 0 14px;
   justify-content: space-between;
   border-bottom: 1px solid var(--border);
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 .brand-mark {
   display: flex;
@@ -154,27 +151,45 @@ nav button.active {
   box-shadow: 0 2px 8px rgba(20, 46, 36, 0.08);
 }
 
-.hero {
-  background: linear-gradient(125deg, rgba(255, 255, 255, 0.92) 0%, rgba(235, 245, 238, 0.88) 56%, rgba(253, 242, 214, 0.88) 100%);
+.desk-head-shell {
+  background: rgba(255, 255, 255, 0.86);
   border: 1px solid var(--border);
-  border-radius: 22px;
-  padding: 22px 28px;
-  margin: 4px 0 18px;
+  border-radius: 20px;
+  padding: 15px 22px;
+  margin: 0 0 16px;
+  box-shadow: var(--shadow-sm);
+  backdrop-filter: blur(14px);
+  animation: paneFade 0.15s ease-out;
+}
+.hero {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  box-shadow: var(--shadow-sm);
-  backdrop-filter: blur(12px);
 }
-.hero h1 { font-size: 24px; font-weight: 700; letter-spacing: -0.3px; margin: 0 0 4px; }
-.hero p { margin: 0; color: var(--ink-2); font-size: 14px; }
-.hero-meta { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.hero-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.hero h1 { font-size: 18.5px; font-weight: 700; letter-spacing: -0.25px; margin: 0; white-space: nowrap; }
+.hero p { margin: 0; color: var(--ink-2); font-size: 13.2px; }
+.hero-meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; flex-shrink: 0; }
+.hero-meta button { padding: 6px 13px; font-size: 13px; border-radius: 999px; }
 
 .tools {
-  margin-bottom: 14px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(34, 62, 52, 0.07);
   gap: 8px;
   align-items: center;
+}
+.tools > button {
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 13px;
 }
 #filters {
   display: flex;
@@ -236,8 +251,9 @@ nav button.active {
 /* 卡片网格 */
 #view {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 390px), 1fr));
   gap: 16px;
+  animation: paneFade 0.15s ease-out;
 }
 #view.studio-mode {
   display: block;
@@ -434,28 +450,29 @@ a:hover { text-decoration: underline; }
 .md-table th, .md-table td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
 .md-table th { background: var(--surface-soft); }
 
-/* 类 Obsidian 一体式文件树 + Live Preview 实时预览工作台 */
+/* 类 Obsidian 一体式文件树 + Live Preview 实时预览工作台（与项目页共享同一 20px 温润磨砂外框与胶囊控件语言） */
 .obs-workspace {
   display: grid;
-  grid-template-columns: 278px minmax(0, 1fr) 232px;
-  height: 100%;
-  min-height: 540px;
-  background: var(--surface-solid);
+  grid-template-columns: 266px minmax(0, 1fr) 232px;
+  height: calc(100dvh - 102px);
+  min-height: 560px;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(14px);
   border: 1px solid var(--border);
   border-radius: 20px;
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-sm);
   overflow: hidden;
   position: relative;
 }
 .obs-workspace.hide-left { grid-template-columns: 0px minmax(0, 1fr) 232px; }
-.obs-workspace.hide-right { grid-template-columns: 278px minmax(0, 1fr) 0px; }
+.obs-workspace.hide-right { grid-template-columns: 266px minmax(0, 1fr) 0px; }
 .obs-workspace.hide-left.hide-right { grid-template-columns: 0px minmax(0, 1fr) 0px; }
 
 /* 左侧文件树侧栏 */
 .obs-sidebar {
   display: flex;
   flex-direction: column;
-  background: #f3f5f1;
+  background: rgba(242, 245, 239, 0.76);
   border-right: 1px solid var(--border);
   min-width: 0;
   overflow: hidden;
@@ -498,10 +515,10 @@ a:hover { text-decoration: underline; }
 }
 .obs-tree-search {
   width: 100%;
-  padding: 6px 11px;
-  border-radius: 10px;
-  border: 1px solid rgba(34, 62, 52, 0.1);
-  background: rgba(255, 255, 255, 0.85);
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.9);
   font-size: 12.8px;
 }
 .obs-tree-scroll {
@@ -620,14 +637,14 @@ a:hover { text-decoration: underline; }
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: #ffffff;
+  background: #fdfdfb;
 }
 .obs-topbar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 16px;
-  background: #fafbf9;
+  padding: 10px 18px;
+  background: rgba(250, 251, 248, 0.92);
   border-bottom: 1px solid rgba(34, 62, 52, 0.08);
   flex-shrink: 0;
 }
@@ -661,25 +678,26 @@ a:hover { text-decoration: underline; }
 }
 .mode-seg {
   display: inline-flex;
-  background: var(--surface-soft);
-  padding: 2px;
-  border-radius: 9px;
+  background: rgba(235, 239, 233, 0.82);
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid rgba(34, 62, 52, 0.08);
   gap: 2px;
 }
 .mode-seg button {
   border: 0;
   background: transparent;
-  padding: 3px 10px;
-  border-radius: 7px;
+  padding: 3px 12px;
+  border-radius: 999px;
   font-size: 12px;
   font-weight: 500;
   color: var(--ink-2);
 }
 .mode-seg button.active {
-  background: #fff;
-  color: var(--ink);
+  background: var(--surface-solid);
+  color: var(--brand);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07);
+  box-shadow: 0 1px 4px rgba(20, 46, 36, 0.08);
 }
 .obs-canvas-scroll {
   flex: 1;
@@ -1064,24 +1082,26 @@ s { overflow-wrap: anywhere; color: var(--ink-3); }
 <body>
 <main>
   <header>
-    <div class="brand-mark"><span class="brand-dot">🌱</span><span>ZIAN Ideas</span><span class="ver-pill" id="app-version">v0.5.0</span></div>
+    <div class="brand-mark"><span class="brand-dot">🌱</span><span>ZIAN Ideas</span><span class="ver-pill" id="app-version">v0.5.1</span></div>
     <nav id="tabs"></nav>
     <small id="date"></small>
   </header>
-  <div class="hero" id="hero-box">
-    <div>
-      <h1 id="title"></h1>
-      <p id="intro"></p>
+  <section class="desk-head-shell" id="desk-chrome">
+    <div class="hero" id="hero-box">
+      <div class="hero-title-group">
+        <h1 id="title"></h1>
+        <p id="intro"></p>
+      </div>
+      <div class="hero-meta" id="hero-actions"></div>
     </div>
-    <div class="hero-meta" id="hero-actions"></div>
-  </div>
-  <div class="tools" id="toolbar">
-    <div id="filters"></div>
-    <input id="search" class="push" placeholder="搜索名称、内容或本地路径…">
-    <button id="batch-btn" class="soft" type="button">批量管理</button>
-    <button id="settings" class="soft" type="button" hidden>日报设置</button>
-    <button id="add" class="primary" type="button"></button>
-  </div>
+    <div class="tools" id="toolbar">
+      <div id="filters"></div>
+      <input id="search" class="push" placeholder="搜索名称、内容或本地路径…">
+      <button id="batch-btn" class="soft" type="button">批量管理</button>
+      <button id="settings" class="soft" type="button" hidden>日报设置</button>
+      <button id="add" class="primary" type="button"></button>
+    </div>
+  </section>
   <div id="banner-slot"></div>
   <div id="batch-slot"></div>
   <p id="error" role="alert"></p>

@@ -44,7 +44,7 @@ const notesUi = {
   collapsedFolders: new Set(),
   treeQuery: '',
   hideLeft: false,
-  hideRight: false,
+  hideRight: true,
   renaming: null, // null | { kind: 'note'|'folder', tagId, relPath, name }
   dirty: false,
   saveStatus: '已自动保存',
@@ -2515,14 +2515,16 @@ function render() {
 
   const view = el('view');
   view.replaceChildren();
+  const deskChrome = el('desk-chrome');
   const heroBox = el('hero-box');
   const toolbar = el('toolbar');
   const isNotes = page === 'ideas';
 
   document.body?.classList?.toggle('is-notes-workspace', isNotes);
 
-  // 「想法」页去掉顶部大横幅与旧筛选栏，直接铺开类 Obsidian 文件树 + 实时预览一体式工作台
+  // 「想法」页收起项目/热点顶栏外框，在同一 1360px 基准位置无缝切换为类 Obsidian 工作台
   if (isNotes) {
+    if (deskChrome) deskChrome.hidden = true;
     if (heroBox) heroBox.hidden = true;
     if (toolbar) toolbar.hidden = true;
     el('batch-slot')?.replaceChildren();
@@ -2531,6 +2533,7 @@ function render() {
     return;
   }
 
+  if (deskChrome) deskChrome.hidden = false;
   if (heroBox) heroBox.hidden = false;
   if (toolbar) toolbar.hidden = false;
   view.classList.remove('notes-mode');
@@ -2616,14 +2619,22 @@ function render() {
 
       const meta = node(card, 'div', '', 'line');
       meta.style.marginTop = '6px';
-      node(meta, 'small', item.version ? `版本 ${item.version}` : '未标版本', 'mono');
-      if (item.local && item.local !== item.version) node(meta, 'small', `· 本地 ${item.local}`, 'mono');
-      if (item.release) node(meta, 'small', `· Release ${item.release}`, 'mono');
+      if (!item.local && !item.version) node(meta, 'small', '未标版本', 'mono');
       if (item.gitSyncState === 'ahead') node(meta, 'span', '本地有新提交待推送', 'pill warm');
       else if (item.gitSyncState === 'synced') node(meta, 'span', 'Git 已同步远端', 'pill');
       else if (item.gitSyncState === 'local-only') node(meta, 'span', '仅本地 Git', 'pill muted');
       else if (item.location && item.gitSyncState === 'no-git') node(meta, 'span', '尚未建独立 Git', 'pill muted');
-      if (item.versionDiff) node(meta, 'span', '版本有差异', 'pill warm');
+      if (item.release) {
+        const relChip = node(
+          meta,
+          'span',
+          item.releaseDiff ? `Release 仍为 ${item.release}` : `Release ${item.release}`,
+          item.releaseDiff ? 'pill muted' : 'pill'
+        );
+        relChip.title = item.releaseDiff
+          ? `Git 代码已更新至 ${item.local || item.version}，但 GitHub 仓库 Releases 正式发行版页面仍停留在 ${item.release}`
+          : `GitHub Releases 最新正式发行版：${item.release}`;
+      }
       if (item.status && item.github) node(meta, 'small', `· ${item.status}`);
 
       if (item.body && item.body.trim()) {

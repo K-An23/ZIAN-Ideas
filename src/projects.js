@@ -469,20 +469,31 @@ function list() {
     p.hasGit = gm.hasGit;
     p.gitSyncState = p.location ? (gm.hasGit ? gm.gitSyncState : 'no-git') : '';
     p.local = version(p.location);
+    if (p.exists && p.local && p.local !== p.version) {
+      db.prepare('UPDATE projects SET version=? WHERE id=?').run(p.local, p.id);
+      p.version = p.local;
+      record(p, '本地', p.local);
+    }
     p.plans = db.prepare('SELECT * FROM plans WHERE project=? ORDER BY done,id DESC').all(p.id);
     p.pendingPlans = p.plans.filter((x) => !x.done).length;
     p.history = db.prepare('SELECT * FROM versions WHERE project=? ORDER BY rowid DESC LIMIT 60').all(p.id);
     p.release = p.history.find((v) => v.github && v.github === p.github)?.version;
-    const distinctVers = new Set([p.local, p.version, p.release].filter(Boolean).map(baseVer));
-    p.versionDiff = distinctVers.size > 1;
+    const curVer = p.local || p.version;
+    p.releaseDiff = Boolean(p.release && curVer && baseVer(p.release) !== baseVer(curVer));
+    p.versionDiff = p.releaseDiff;
   }
   return { projects, candidates: [], githubConfig: getGithubConfig() };
 }
 
 function inspect() {
   for (const p of db.prepare('SELECT * FROM projects').all()) {
+    const localV = version(p.location);
+    if (localV && folder(p.location) && localV !== p.version) {
+      db.prepare('UPDATE projects SET version=? WHERE id=?').run(localV, p.id);
+      p.version = localV;
+    }
     record(p, '登记', p.version);
-    record(p, '本地', version(p.location));
+    record(p, '本地', localV);
   }
 }
 

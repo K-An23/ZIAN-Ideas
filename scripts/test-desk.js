@@ -309,7 +309,7 @@ const wait=async()=>{
       };
       return n;
     }
-    for(const id of ['app-version','tabs','date','hero-box','title','intro','hero-actions','toolbar','filters','search','batch-btn','settings','add','banner-slot','batch-slot','error','view','editor','form','caption','subcaption','modal-x','fields','invalid','cancel','save','drawer','drawer-kicker','close','detail']){
+    for(const id of ['app-version','tabs','date','desk-chrome','hero-box','title','intro','hero-actions','toolbar','filters','search','batch-btn','settings','add','banner-slot','batch-slot','error','view','editor','form','caption','subcaption','modal-x','fields','invalid','cancel','save','drawer','drawer-kicker','close','detail']){
       els.set(id,mkNode(id==='editor'||id==='drawer'?'dialog':id==='form'?'form':'div'));
     }
     const bodyNode=mkNode('body');
@@ -336,8 +336,9 @@ const wait=async()=>{
     vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','public','desk.js'),'utf8'),ctx);
     await new Promise(r=>setTimeout(r,40));
     assert.equal(els.get('error').textContent,'');
-    assert.equal(els.get('app-version').textContent,'v0.5.0');
+    assert.equal(els.get('app-version').textContent,'v0.5.1');
     // 「想法」页顶部冗余大横幅与旧筛选栏已自动隐藏，直接铺开类 Obsidian 工作台
+    assert.equal(els.get('desk-chrome').hidden,true);
     assert.equal(els.get('hero-box').hidden,true);
     assert.equal(els.get('toolbar').hidden,true);
     const ws=els.get('view').children[0];
