@@ -461,6 +461,7 @@ function start() {
 function state() {
   const reports = watch.reports();
   return {
+    appVersion: require('../package.json').version,
     ...projects.list(),
     obsidianDir: store.getSettingString('obsidian.dir', ''),
     reports,

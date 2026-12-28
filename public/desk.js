@@ -1576,6 +1576,9 @@ function getFilteredIdeas() {
 }
 
 function render() {
+  if (state.appVersion && el('app-version')) {
+    el('app-version').textContent = 'v' + String(state.appVersion).replace(/^v/i, '');
+  }
   renderBanner();
   renderHeroActions();
 
@@ -1677,7 +1680,14 @@ function render() {
       };
     }
 
-    const titleEl = node(line, 'h2', item.title);
+      const titleEl = node(line, 'h2', item.title);
+    if (page === 'projects') {
+      const displayVer = item.local || item.version;
+      if (displayVer) {
+        const cleanVer = /^v/i.test(displayVer) ? displayVer : (/^\d/.test(displayVer) ? 'v' + displayVer : displayVer);
+        node(line, 'span', cleanVer, 'ver-pill');
+      }
+    }
     if (page === 'ideas' && !batchMode) {
       titleEl.style.cursor = 'pointer';
       titleEl.onclick = () => openIdeaStudio(item);

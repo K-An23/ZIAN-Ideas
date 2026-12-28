@@ -151,7 +151,7 @@ const wait=async()=>{
       };
       return n;
     }
-    for(const id of ['tabs','date','title','intro','hero-actions','toolbar','filters','search','batch-btn','settings','add','banner-slot','batch-slot','error','view','editor','form','caption','subcaption','modal-x','fields','invalid','cancel','save','drawer','drawer-kicker','close','detail']){
+    for(const id of ['app-version','tabs','date','title','intro','hero-actions','toolbar','filters','search','batch-btn','settings','add','banner-slot','batch-slot','error','view','editor','form','caption','subcaption','modal-x','fields','invalid','cancel','save','drawer','drawer-kicker','close','detail']){
       els.set(id,mkNode(id==='editor'||id==='drawer'?'dialog':id==='form'?'form':'div'));
     }
     const ctx={
@@ -167,6 +167,7 @@ const wait=async()=>{
     vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','public','desk.js'),'utf8'),ctx);
     await new Promise(r=>setTimeout(r,30));
     assert.equal(els.get('error').textContent,'');
+    assert.equal(els.get('app-version').textContent,'v0.4.1');
     // 点击「＋ 新增想法」进入类 Obsidian 编辑器，验证工具栏按钮（B 粗体 / I 斜体 / ~~ 删除线 / / 分割线）与预设标签点击无报错
     els.get('add').onclick();
     assert.equal(els.get('error').textContent,'');
