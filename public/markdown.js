@@ -83,7 +83,8 @@
     text = text.replace(/```([\w+#.-]*)\n?([\s\S]*?)```/g, (_, lang, body) => {
       const cls = lang ? ` class="language-${esc(lang)}"` : '';
       blocks.push(`<pre class="md-code"><code${cls}>${esc(body.replace(/\n$/, ''))}</code></pre>`);
-      return `\u0000B${blocks.length - 1}\u0000`;
+      // 保留原文行号，避免代码块之后的待办勾选错行。
+      return `\u0000B${blocks.length - 1}\u0000` + '\n'.repeat((_.match(/\n/g) || []).length);
     });
 
     // 2) 整体转义（此后原文里的标签都变成实体）
@@ -316,6 +317,8 @@
         buf.push(lines[i]);
         i += 1;
       }
+      // 不完整的围栏（例如正在输入的语言提示）也必须推进游标。
+      if (i === startLine) buf.push(lines[i++]);
       blocks.push({ raw: buf.join('\n'), kind: 'paragraph', startLine });
     }
 

@@ -99,6 +99,7 @@ const wait=async()=>{
   const mdSrc=fs.readFileSync(path.join(__dirname,'..','public','markdown.js'),'utf8');
   const g={};
   new Function('window','globalThis',mdSrc)(g,g);
+  assert.equal(g.ZianMarkdown.splitBlocks('```尚未完成的语言标记')[0].raw, '```尚未完成的语言标记');
   const rendered=g.ZianMarkdown.renderMarkdown('- [ ] 待开发\n- [x] 已完成\n\n> [!IDEA] 构思\n> 见 [[本地检索]] 与 ==重点==');
   assert(rendered.includes('md-task') && rendered.includes('is-done'));
   assert(rendered.includes('md-callout-idea') && rendered.includes('md-wikilink') && rendered.includes('md-mark'));
@@ -288,29 +289,62 @@ const wait=async()=>{
     assert(fs.existsSync(delRes.trashedTo));
   }
 
-  // 前端 desk.js 类 Obsidian 一体式文件树 + Live Preview 实时预览工作台 DOM 实测
+  // 无文件树刊物与单篇编辑。事件驱动真实 desk.save，所有文件和 SQLite 都在临时目录。
   {
-    const vm=require('node:vm');
-    const els=new Map();
-    function mkNode(tag){
-      if(!/^[a-zA-Z][a-zA-Z0-9-]*$/.test(tag)) throw Error('非法 HTML 标签名: '+tag);
-      const n={
-        tagName:tag.toUpperCase(),className:'',textContent:'',innerHTML:'',value:'',hidden:false,disabled:false,
-        style:{setProperty(){}},dataset:{},children:[],open:false,selectionStart:0,selectionEnd:0,
-        append(c){if(typeof c==='object'){c.parentNode=this;this.children.push(c);}},
-        appendChild(c){this.append(c);return c;},
-        setAttribute(k,v){this[k]=v;},
-        removeChild(c){this.children=this.children.filter(x=>x!==c);},
-        remove(){if(this.parentNode)this.parentNode.removeChild(this);},
-        replaceChildren(){this.children=[];this.innerHTML='';},
-        querySelectorAll(){return [];},
-        querySelector(){return null;},
-        showModal(){this.open=true;},
-        close(){this.open=false;},
-        focus(){},
-        select(){},
-        setRangeText(rep,s,e){this.value=this.value.slice(0,s)+rep+this.value.slice(e);},
-        classList:{add(){},remove(){},toggle(){},contains(){return false;}},
+    const vm = require('node:vm');
+    const els = new Map();
+    const events = {};
+    const requests = [];
+    const pause = () => new Promise(resolve => setImmediate(resolve));
+    let rejectSave = false;
+    let holdSave;
+    function walk(root) { return [root, ...root.children.flatMap(walk)]; }
+    function mkNode(tag) {
+      const n = {
+        tagName: tag.toUpperCase(), className: '', textContent: '', value: '', hidden: false, disabled: false,
+        style: { setProperty() {} }, dataset: {}, children: [], open: false, selectionStart: 0, selectionEnd: 0,
+        scrollTop: 0, isConnected: true,
+        get firstChild() { return this.children[0]; },
+        set innerHTML(html) {
+          this.html = html;
+          // 只还原测试用的双链与待办节点，实际渲染的 HTML 另行断言。
+          for (const [, cls, attr, value] of html.matchAll(/<span class="(md-task-box[^"]*|md-wikilink)" (data-line|data-wiki)="([^"]+)"/g)) {
+            const span = mkNode('span');
+            span.className = cls;
+            span.setAttribute(attr, value);
+            this.append(span);
+          }
+        },
+        get innerHTML() { return this.html || ''; },
+        append(c) { c.parentNode = this; this.children.push(c); },
+        appendChild(c) { this.append(c); return c; },
+        insertBefore(c, next) { c.parentNode = this; this.children.splice(this.children.indexOf(next), 0, c); },
+        setAttribute(k, v) { this[k] = v; },
+        getAttribute(k) { return this[k]; },
+        removeChild(c) { this.children = this.children.filter(x => x !== c); c.isConnected = false; },
+        remove() { this.parentNode?.removeChild(this); },
+        replaceChildren() { this.children = []; this.html = ''; },
+        querySelectorAll(sel) {
+          return walk(this).filter(x => sel.startsWith('.') ? x.classList.contains(sel.slice(1)) : x.tagName === sel.toUpperCase());
+        },
+        getBoundingClientRect() {
+          return { left: 10, top: 0, bottom: 500, width: 620, height: 30 * Math.max(1, Math.ceil(this.textContent.length / 36)) };
+        },
+        showModal() { this.open = true; },
+        close() { this.open = false; },
+        focus() { ctx.document.activeElement = this; },
+        select() { this.setSelectionRange(0, this.value.length); },
+        setSelectionRange(s, e) { this.selectionStart = s; this.selectionEnd = e; },
+        setRangeText(rep, s, e) {
+          this.value = this.value.slice(0, s) + rep + this.value.slice(e);
+          this.setSelectionRange(s + rep.length, s + rep.length);
+        },
+      };
+      n.classList = {
+        contains: cls => n.className.split(/\s+/).includes(cls),
+        add: cls => { if (!n.classList.contains(cls)) n.className += ' ' + cls; },
+        remove: cls => { n.className = n.className.split(/\s+/).filter(x => x !== cls).join(' '); },
+        toggle: (cls, on) => on ? n.classList.add(cls) : n.classList.remove(cls),
       };
       return n;
     }
@@ -323,55 +357,260 @@ const wait=async()=>{
       ZianMarkdown:g.ZianMarkdown,
       navigator:{clipboard:{writeText(){}}},
       location:{hash:'#ideas'},
-      document:{hidden:false,body:bodyNode,getElementById:id=>els.get(id)||null,createElement:mkNode,createElementNS:(_,tag)=>mkNode(tag),createTextNode:s=>({text:s}),querySelector:()=>null,addEventListener(){}},
+      document:{hidden:false,body:bodyNode,getElementById:id=>els.get(id)||walk(els.get('view')).find(n=>n.id===id)||null,createElement:mkNode,createElementNS:(_,tag)=>mkNode(tag),createTextNode:s=>({text:s}),querySelector:()=>null,addEventListener(name,fn){events[name]=fn;}},
       fetch:async(u,opts)=>{
         if(opts?.method==='POST'){
           const b=JSON.parse(opts.body||'{}');
+          requests.push(b);
+          if (b.action === 'noteSave') {
+            if (rejectSave) return {ok:false,status:400,json:async()=>({error:'测试写入失败'})};
+            if (holdSave) await holdSave;
+          }
           const out=await desk.save(b);
           return {ok:true,status:200,json:async()=>({ok:true,...out})};
         }
         return {ok:true,status:200,json:async()=>desk.state()};
       },
       requestAnimationFrame:fn=>{fn();return 1;},cancelAnimationFrame:()=>{},
-      setTimeout:fn=>{fn();return 1;},clearTimeout:()=>{},
+      setTimeout:(fn,ms)=>ms>1000?null:setTimeout(fn,ms),clearTimeout,
       setInterval:()=>({unref(){}}),clearInterval:()=>{},confirm:()=>true,prompt:()=>'子目录测试',
       FormData:function(){return [];},URL,Date,Math,Set,Map,Error,Number,String,Boolean,Object,Array,JSON,Promise,encodeURIComponent,
     };
     ctx.globalThis=ctx;
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','public','desk.js'),'utf8'),ctx);
-    await new Promise(r=>setTimeout(r,40));
-    assert.equal(els.get('error').textContent,'');
-    assert.equal(els.get('app-version').textContent,'v0.5.4');
-    // 「想法」页顶部冗余大横幅与旧筛选栏已自动隐藏，直接铺开类 Obsidian 工作台
-    assert.equal(els.get('desk-chrome').hidden,true);
-    assert.equal(els.get('hero-box').hidden,true);
-    assert.equal(els.get('toolbar').hidden,true);
-    const ws=els.get('view').children[0];
-    assert(ws && ws.className.includes('obs-workspace'));
-    const findButtons=(root,out=[])=>{
-      if(root.tagName==='BUTTON') out.push(root);
-      for(const c of root.children||[]) findButtons(c,out);
-      return out;
+    const script = fs.readFileSync(path.join(__dirname, '..', 'public', 'desk.js'), 'utf8');
+    const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'desk.html'), 'utf8');
+    vm.runInNewContext(script, ctx);
+    await pause();
+    const view = els.get('view');
+    const fields = els.get('fields');
+    const byClass = (cls, root = view) => root.querySelectorAll('.' + cls);
+    const one = (cls, root) => {
+      const hit = byClass(cls, root)[0];
+      assert(hit, '找不到 ' + cls);
+      return hit;
     };
-    const findByClass=(root,cls,out=[])=>{
-      if(String(root.className||'').split(/\s+/).includes(cls)) out.push(root);
-      for(const c of root.children||[]) findByClass(c,cls,out);
-      return out;
+    const text = n => n.textContent + n.children.map(text).join('');
+    const find = (label, root = view) => {
+      const hit = root.querySelectorAll('button').find(b => text(b) === label);
+      assert(hit, '找不到按钮 ' + label);
+      return hit;
     };
-    const btns=findButtons(ws);
-    for(const tip of ['新建 Markdown 笔记','新建子文件夹','新增彩色标签','重新扫描磁盘']){
-      assert(btns.some(b=>b.title?.includes(tip)&&b['aria-label']===b.title&&b.children[0]?.tagName==='SVG'),'缺少文件树图标: '+tip);
+    const click = async b => {
+      assert(!b.disabled);
+      await b.onclick({ stopPropagation() {} });
+      await pause();
+    };
+    const press = async (key, target, ctrlKey = false) => {
+      const e = { key, ctrlKey, preventDefault() { this.defaultPrevented = true; } };
+      if (target) await target.onkeydown(e);
+      else await events.keydown(e);
+      await pause();
+    };
+    const menu = label => {
+      const b = byClass('obs-menu-item', bodyNode).find(b => text(b).includes(label));
+      assert(b, '缺少菜单项 ' + label);
+      return b;
+    };
+    const type = (ta, value, pos = value.length) => {
+      ta.focus();
+      ta.value = value;
+      ta.setSelectionRange(pos, pos);
+      ta.oninput();
+    };
+    const submit = () => els.get('form').onsubmit({ preventDefault() {} });
+    const save = () => press('s', null, true);
+    const title = () => ctx.document.getElementById('obs-inline-title');
+    const cards = () => byClass('obs-digest-card');
+    const chip = name => byClass('obs-gchip').find(b => text(b).startsWith(name));
+    const current = () => vm.runInNewContext('notesUi.currentNote', ctx);
+    assert.equal(els.get('error').textContent, '');
+    const expectedVersion = 'v' + require('../package.json').version;
+    assert.equal(els.get('app-version').textContent, expectedVersion);
+    assert(html.includes('id="app-version">' + expectedVersion + '</span>'));
+    for (const id of ['desk-chrome', 'hero-box', 'toolbar']) assert(els.get(id).hidden);
+    assert(!byClass('obs-sidebar').length && !byClass('tree-row').length);
+    assert.equal(requests.length, 0, '进入刊物不应自动读取正文');
+    assert.equal(cards().length, desk.state().noteTree.totalNotes);
+    assert(!/\.style\.height\s*=\s*['"]auto['"]/.test(script));
+    assert.match(html, /\.obs-canvas-scroll\s*\{[^}]*overflow-anchor:\s*none[^}]*scrollbar-gutter:\s*stable/);
+    assert.doesNotMatch(html.match(/\.lp-block\.is-editing\s*\{[^}]*\}/)[0], /padding|margin|border-width/);
+    assert.match(script, /mirror\.getBoundingClientRect\(\)/);
+
+    await click(chip('项目构思'));
+    const tag = desk.state().noteTree.tags.find(t => t.name === '项目构思');
+    assert.equal(cards().length, tag.noteCount);
+    await click(find('标题'));
+    const titles = byClass('obs-digest-title').map(text);
+    assert.deepEqual(titles, [...titles].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true })));
+    const search = one('shelf-search').children[0];
+    type(search, '工作台架构');
+    assert.equal(cards().length, 1);
+    type(search, '');
+    await click(cards()[0]);
+    assert.equal(title().value, titles[0]);
+    assert.equal(title().tagName, 'TEXTAREA');
+    assert.equal(text(one('reader-dock').children[1]), '1 / ' + titles.length);
+    await click(find('下一篇 →'));
+    assert.equal(title().value, titles[1]);
+    await click(find('← 上一篇'));
+    assert.equal(title().value, titles[0]);
+    await click(find('← 返回刊物'));
+    assert.equal(cards().length, titles.length);
+    await click(one('shelf-rescan'));
+    assert.equal(requests.at(-1).action, 'noteTree');
+
+    await click(find('管理标签'));
+    await click(menu('项目构思'));
+    await click(menu('编辑标签与颜色'));
+    assert(byClass('color-swatch', fields).length >= 5);
+    els.get('editor').close();
+    await click(find('＋ 标签'));
+    fields.querySelectorAll('input')[0].value = '测试分类';
+    await submit();
+    assert(chip('测试分类'));
+    await click(find('管理标签'));
+    await click(menu('测试分类'));
+    await click(menu('绑定 Obsidian'));
+    const vault = path.join(dir, 'TemporaryVault');
+    fields.querySelectorAll('input')[0].value = vault;
+    await submit();
+    assert.equal(requests.at(-1).action, 'noteTagBind');
+    await click(find('管理标签'));
+    await click(menu('测试分类'));
+    await click(menu('管理子文件夹'));
+    await click(menu('标签根目录'));
+    await click(menu('新建子文件夹'));
+    assert(fs.statSync(path.join(vault, '子目录测试')).isDirectory());
+    await click(find('＋ 新建笔记'));
+    assert.equal(current().tagName, '测试分类');
+    const longTitle = '长标题与换行'.repeat(9);
+    type(title(), longTitle);
+    const shell = one('obs-workspace');
+    await press('Enter', title());
+    assert.equal(title().value, longTitle);
+    assert.equal(requests.filter(b => b.action === 'noteRename').length, 1);
+    const editor = ctx.document.activeElement;
+    assert(editor.classList.contains('lp-textarea'));
+    assert.equal(one('obs-workspace'), shell);
+    type(editor, '/');
+    await click(menu('待办清单'));
+    assert.equal(editor.value, '- [ ] ');
+    type(editor, '[[工作台架');
+    await click(menu('工作台架构设计'));
+    assert.equal(editor.value, '[[工作台架构设计]]');
+    const para = '这是一段用于测试编辑器稳定性的长文字。'.repeat(200);
+    const canvas = one('obs-canvas-scroll');
+    canvas.scrollTop = 1200;
+    type(editor, para, 1800);
+    const height = parseFloat(editor.style.height);
+    type(editor, para.slice(0, 2200), 1790);
+    assert(parseFloat(editor.style.height) < height, '删字后应能收缩');
+    type(editor, para, 1810);
+    const savesBefore = requests.filter(b => b.action === 'noteSave').length;
+    await new Promise(resolve => setTimeout(resolve, 450));
+    assert.equal(requests.filter(b => b.action === 'noteSave').length, savesBefore + 1);
+    assert.equal(editor.selectionStart, 1810);
+    assert.equal(ctx.document.activeElement, editor);
+    assert.equal(one('lp-container').children[0].firstChild, editor);
+    assert.equal(canvas.scrollTop, 1200);
+    assert.equal(one('obs-workspace'), shell);
+    assert(fs.readFileSync(current().filepath, 'utf8').includes(para));
+    await press('Enter', editor);
+    assert.equal(byClass('lp-block').length, 2);
+    await press('Backspace', ctx.document.activeElement);
+    assert.equal(byClass('lp-block').length, 1);
+    assert.equal(one('obs-canvas-scroll'), canvas);
+    const pasted = '# 新标题\n\n正文\n\n- [ ] 待办\n';
+    const merged = ctx.document.activeElement;
+    type(merged, pasted);
+    await press('Escape', merged);
+    assert.equal(byClass('lp-block').length, 3);
+    assert.equal(current().body, pasted);
+    assert.equal(one('obs-canvas-scroll'), canvas);
+    await click(find('大纲'));
+    await click(find('Aa'));
+    await click(find('夜读'));
+    assert.equal(shell.dataset.edTheme, 'night');
+    await press('e', null, true);
+    const source = one('obs-doc-body').querySelectorAll('textarea')[0];
+    const mixed = ['# 第一节', para, '## 第二节', '```js\n- [ ] 示例\n```', '- [ ] 完成测试', '[[工作台架构设计]]'].join('\n\n');
+    type(source, mixed, 1640);
+    const heading = one('outline-item');
+    type(source, mixed + '。', 1641);
+    assert.equal(one('outline-item'), heading);
+    assert.equal(one('obs-doc-body').querySelectorAll('textarea')[0], source);
+    assert.equal(source.selectionStart, 1641);
+    assert.equal(canvas.scrollTop, 1200);
+    await press('e', null, true);
+    assert(one('editorial-read').innerHTML.includes('md-wikilink'));
+    await click(one('md-task-box'));
+    await save();
+    const saved = fs.readFileSync(current().filepath, 'utf8');
+    assert(saved.includes('- [ ] 示例') && saved.includes('- [x] 完成测试'));
+    await click(one('md-wikilink'));
+    assert.equal(title().value, '工作台架构设计');
+    await click(find('大纲'));
+    assert(text(one('backlink-card')).includes(longTitle));
+    await click(one('backlink-card'));
+    assert.equal(title().value, longTitle);
+
+    for (const k of ['k', 'p']) {
+      await press(k, null, true);
+      assert(els.get('editor').open);
+      const input = fields.querySelectorAll('input')[0];
+      type(input, '工作台架构设计');
+      assert(byClass('obs-menu-item', fields).length);
+      if (k === 'p') await press('Enter', input);
+      else els.get('editor').close();
     }
-    for(const expected of ['实时预览','源码','阅读','大纲']){
-      assert(btns.some(b=>b.textContent===expected),'缺少 Obsidian 工作台核心控件: '+expected);
-    }
-    // Live Preview 块点击后原地展开为 textarea 编辑源码
-    const lpBlocks=findByClass(ws,'lp-block');
-    assert(lpBlocks.length>=1);
-    lpBlocks[0].onclick();
-    const activeTa=findByClass(ws,'lp-textarea')[0];
-    assert(activeTa,'点击块后应原地展开 Live Preview 源码输入框');
-    assert.equal(els.get('error').textContent,'');
+    assert.equal(title().value, '工作台架构设计');
+    await press('n', null, true);
+    assert.equal(requests.at(-1).action, 'noteCreate');
+    await press('Enter', title());
+    const live = ctx.document.activeElement;
+    rejectSave = true;
+    type(live, '保存失败不能丢失正文');
+    await click(find('← 返回刊物'));
+    assert.equal(ctx.document.activeElement, live);
+    assert.match(ctx.document.getElementById('obs-save-indicator').textContent, /保存失败/);
+    rejectSave = false;
+    let release;
+    holdSave = new Promise(resolve => { release = resolve; });
+    await save();
+    type(live, '保存途中继续输入');
+    const pending = click(find('下一篇 →'));
+    await pause();
+    const previous = current().filepath;
+    assert.equal(current().body, live.value);
+    release();
+    await pending;
+    assert(fs.readFileSync(previous, 'utf8').includes('保存途中继续输入'));
+    assert.notEqual(current().filepath, previous);
+    await press('k', null, true);
+    const query = fields.querySelectorAll('input')[0];
+    type(query, longTitle);
+    await press('Enter', query);
+    await click(one('obs-tag-pill'));
+    await click(menu('技术笔记'));
+    assert.equal(current().tagName, '技术笔记');
+    await click(find('⋯'));
+    for (const name of ['重命名', 'Obsidian', '资源管理器', '移动到文件夹']) menu(name);
+    const deleted = current().filepath;
+    await click(menu('移入 .trash'));
+    assert(!fs.existsSync(deleted));
+    assert.equal(requests.at(-1).action, 'noteDelete');
+    assert(cards().length);
+    await click(find('管理标签'));
+    await click(menu('测试分类'));
+    await click(menu('更改 / 解绑'));
+    await click(find('解除绑定（保留本地副本）', fields));
+    await click(find('管理标签'));
+    await click(menu('测试分类'));
+    await click(menu('编辑标签与颜色'));
+    await click(find('删除此空标签', fields));
+    assert(!chip('测试分类'));
+    assert.equal(els.get('error').textContent, '');
+    console.log('刊物、翻篇、标签与目录、双链、待办、长文编辑、自动保存和故障恢复通过');
   }
   assert.equal(feeds.canonical('https://example.org/a/?utm_medium=x#s'),'https://example.org/a');
   assert(feeds.relevant('Node.js','Node.js release'));

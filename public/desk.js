@@ -5,7 +5,7 @@ const mdHtml = (s) => (window.ZianMarkdown ? window.ZianMarkdown.renderMarkdown(
 
 const pages = {
   projects: ['项目', '本地项目工作台', '在本地集中整理所有开发项目、Git 版本与待办事项，按需一键同步至个人 GitHub。'],
-  ideas: ['想法', '灵感与构思笔记', '基于彩色单标签文件树的类 Obsidian 实时预览工作区，各标签可直连本机 Obsidian 路径共享笔记。'],
+  ideas: ['想法', '灵感与构思笔记', '按标签浏览想法刊物，打开笔记即可阅读与编辑。'],
   topics: ['热点', '每日调研', '按日汇总热点进展和社区评论，离线后从上次成功调研处补查。'],
 };
 
@@ -31,26 +31,23 @@ let batchMode = false;
 const selectedIds = new Set();
 let bannerInfo = null; // { text, kind: 'ok'|'warn', undoLabel?, onUndo? }
 
-// 类 Obsidian 文件树 + Live Preview 实时预览工作台状态
+// 未打开笔记时显示刊物，浏览顺序与编辑模式分别保存。
 const notesUi = {
-  selectedTagId: '',
-  selectedFolder: '',
-  currentNote: null, // { tagId, tagName, tagColor, relPath, filepath, folder, title, body, updatedAt, obsidianSynced }
-  loadingKey: '',
-  mode: 'live', // 'live' | 'source' | 'preview' | 'gallery'
-  galleryTagFilter: 'all',
-  prefsOpen: false,
+  currentNote: null,
+  reader: null,
+  ticket: 0,
+  order: [],
+  tag: '',
+  query: '',
+  sort: 'recent',
+  shelfTop: 0,
+  mode: 'live',
+  titleDraft: '',
+  renamePending: false,
+  saving: null,
   edTheme: (() => { try { return localStorage.getItem('zian-ed-theme') || 'paper'; } catch { return 'paper'; } })(),
   edFont: (() => { try { return localStorage.getItem('zian-ed-font') || 'serif'; } catch { return 'serif'; } })(),
   edFontSize: (() => { try { const v = Number(localStorage.getItem('zian-ed-font-size')); return Number.isFinite(v) && v >= 14 && v <= 22 ? v : 16.5; } catch { return 16.5; } })(),
-  activeBlockIdx: -1,
-  focusCursor: null, // null | 'start' | 'end' | number
-  collapsedTags: new Set(),
-  collapsedFolders: new Set(),
-  treeQuery: '',
-  hideLeft: false,
-  hideRight: true,
-  renaming: null, // null | { kind: 'note'|'folder', tagId, relPath, name }
   dirty: false,
   saveStatus: '已自动保存',
   saveTimer: null,
@@ -643,7 +640,7 @@ async function openGitSyncModal(project) {
   el('editor').showModal();
 }
 
-/* ========================= 想法：类 Obsidian 单标签彩色文件树 + Live Preview 实时预览工作台 ========================= */
+/* ========================= 想法：想法刊物和纸感编辑器 ========================= */
 
 function getTagPalette() {
   return state.noteTree?.palette?.length ? state.noteTree.palette : FALLBACK_TAG_PALETTE;
@@ -690,6 +687,7 @@ function closeFloatingMenu() {
 function openFloatingMenu(x, y, items) {
   closeFloatingMenu();
   const menu = document.createElement('div');
+  if (page === 'ideas') menu.onmousedown = e => e.preventDefault();
   menu.className = 'obs-floating-menu';
   const safeX = Math.max(10, Math.min(x, (typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1200) - 230));
   const safeY = Math.max(10, Math.min(y, (typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 800) - 280));
@@ -744,152 +742,155 @@ function syncNoteMetaIntoTree(tagId, relPath, savedMeta) {
   walk(tag.children);
 }
 
-async function flushNoteSave() {
-  if (notesUi.saveTimer) {
-    clearTimeout(notesUi.saveTimer);
-    notesUi.saveTimer = null;
+function noteStatus(text) {
+  notesUi.saveStatus = text;
+  const indicator = el('obs-save-indicator');
+  if (indicator && indicator.textContent !== text) indicator.textContent = text;
+}
+
+function noteError(err) {
+  el('error').textContent = err.message || String(err);
+}
+
+// 正文和文件名共用串行写入队列。翻篇、移动、离开时也要等已发出的请求结束。
+async function writeNote(cur) {
+  while (notesUi.dirty || notesUi.renamePending) {
+    noteStatus('正在保存…');
+    if (notesUi.dirty) {
+      const body = cur.body;
+      const { saved } = await action({ action: 'noteSave', tagId: cur.tagId, relPath: cur.relPath, body }, false);
+      cur.updatedAt = saved.updatedAt;
+      syncNoteMetaIntoTree(cur.tagId, cur.relPath, saved);
+      notesUi.dirty = cur.body !== body;
+      continue;
+    }
+    const draft = notesUi.titleDraft;
+    notesUi.renamePending = false;
+    const next = draft.trim();
+    if (next && next !== cur.title) {
+      if (next.length > 96) throw Error('笔记文件名最多 96 个字符，请缩短标题后重试。');
+      const res = await action({ action: 'noteRename', tagId: cur.tagId, relPath: cur.relPath, newName: next }, false);
+      const ref = notesUi.order.find(n => sameNote(n, cur));
+      if (ref) ref.relPath = res.newRelPath;
+      Object.assign(cur, { relPath: res.newRelPath, title: res.title, filepath: res.filepath });
+    }
+    if (draft === notesUi.titleDraft) {
+      notesUi.titleDraft = cur.title;
+      notesUi.reader?.syncTitle();
+    }
   }
+  el('error').textContent = '';
+  noteStatus(notesUi.titleDraft === cur.title ? '已自动保存' : '标题编辑中…');
+}
+
+async function flushNoteSave(includeTitle = true) {
+  clearTimeout(notesUi.saveTimer);
+  notesUi.saveTimer = null;
   const cur = notesUi.currentNote;
-  if (!cur || !notesUi.dirty) return;
-  notesUi.dirty = false;
-  notesUi.saveStatus = '正在保存…';
-  try {
-    const res = await action({
-      action: 'noteSave',
-      tagId: cur.tagId,
-      relPath: cur.relPath,
-      body: cur.body,
-    }, false);
-    const tStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-    notesUi.saveStatus = `已自动保存 ${tStr}`;
-    cur.updatedAt = res.saved?.updatedAt || Date.now();
-    syncNoteMetaIntoTree(cur.tagId, cur.relPath, res.saved);
-    const statusEl = el('obs-save-indicator');
-    if (statusEl) statusEl.textContent = notesUi.saveStatus;
-  } catch (err) {
-    notesUi.dirty = true;
-    notesUi.saveStatus = '保存失败';
-    el('error').textContent = err.message || String(err);
+  if (!cur) return;
+  if (includeTitle && notesUi.titleDraft !== cur.title) notesUi.renamePending = true;
+  if (!notesUi.saving && (notesUi.dirty || notesUi.renamePending)) {
+    notesUi.saving = writeNote(cur).catch(err => {
+      noteStatus('保存失败 · Ctrl+S 重试');
+      noteError(err);
+      throw err;
+    }).finally(() => { notesUi.saving = null; });
   }
+  await notesUi.saving;
+  if (cur === notesUi.currentNote && (notesUi.dirty || notesUi.renamePending)) await flushNoteSave(includeTitle);
 }
 
 function scheduleNoteSave() {
   notesUi.dirty = true;
-  notesUi.saveStatus = '编辑中…';
-  const statusEl = el('obs-save-indicator');
-  if (statusEl) statusEl.textContent = '● 编辑中…';
-  if (notesUi.saveTimer) clearTimeout(notesUi.saveTimer);
-  notesUi.saveTimer = setTimeout(() => { flushNoteSave(); }, 360);
+  noteStatus('编辑中…');
+  clearTimeout(notesUi.saveTimer);
+  notesUi.saveTimer = setTimeout(() => flushNoteSave(false).catch(noteError), 360);
 }
 
-async function openNoteByRef(tagId, relPath, { focusBody = false } = {}) {
-  await flushNoteSave();
-  const key = `${tagId}:${relPath}`;
-  notesUi.loadingKey = key;
+function sameNote(a, b) {
+  return a.tagId === b.tagId && a.relPath === b.relPath;
+}
+
+function shelfNotes() {
+  const q = notesUi.query.toLowerCase().trim();
+  return getAllFlatNotes().filter(n => (!notesUi.tag || n.tagId === notesUi.tag) &&
+    (!q || `${n.title} ${n.tagName} ${n.relPath} ${n.snippet || ''}`.toLowerCase().includes(q)))
+    .sort((a, b) => (notesUi.sort === 'recent' && b.updatedAt - a.updatedAt) ||
+      a.title.localeCompare(b.title, 'zh-CN', { numeric: true }));
+}
+
+function showNote(note, mode, status = '已自动保存') {
+  if (!notesUi.currentNote) notesUi.shelfTop = el('note-shelf')?.scrollTop || 0;
+  // 浏览期间保持打开时的顺序，避免刚保存的文章跳到首位导致重读或漏读。
+  if (!notesUi.order.some(n => sameNote(n, note))) {
+    if (notesUi.tag && notesUi.tag !== note.tagId) notesUi.tag = '';
+    if (!shelfNotes().some(n => sameNote(n, note))) notesUi.query = '';
+    notesUi.order = shelfNotes();
+  }
+  notesUi.currentNote = note;
+  notesUi.titleDraft = note.title;
+  notesUi.mode = mode;
+  notesUi.saveStatus = status;
+  el('error').textContent = '';
+  render();
+}
+
+async function openNoteByRef(tagId, relPath) {
+  const ticket = ++notesUi.ticket;
   try {
-    const res = await action({ action: 'noteRead', tagId, relPath }, false);
-    if (notesUi.loadingKey !== key) return;
-    notesUi.currentNote = res.note;
-    notesUi.selectedTagId = res.note.tagId;
-    notesUi.selectedFolder = res.note.folder || '';
-    notesUi.activeBlockIdx = focusBody ? 0 : -1;
-    notesUi.focusCursor = focusBody ? 'end' : null;
-    notesUi.dirty = false;
-    notesUi.saveStatus = '已自动保存';
-    notesUi.collapsedTags.delete(res.note.tagId);
-    if (res.note.folder) {
-      const parts = res.note.folder.split('/');
-      let acc = '';
-      for (const part of parts) {
-        acc = acc ? `${acc}/${part}` : part;
-        notesUi.collapsedFolders.delete(`${res.note.tagId}:${acc}`);
-      }
-    }
-    el('error').textContent = '';
-    render();
-  } catch (err) {
-    el('error').textContent = err.message || String(err);
-  }
+    await flushNoteSave();
+    if (ticket !== notesUi.ticket || page !== 'ideas') return;
+    const { note } = await action({ action: 'noteRead', tagId, relPath }, false);
+    if (ticket !== notesUi.ticket || page !== 'ideas') return;
+    await flushNoteSave();
+    if (ticket === notesUi.ticket && page === 'ideas') showNote(note, notesUi.currentNote ? notesUi.mode : 'live');
+  } catch (err) { noteError(err); }
 }
 
-async function createNewNoteInTree(tagId = '', folder = '', initialTitle = '未命名笔记', focusTitle = true) {
+function resetReader() {
+  ++notesUi.ticket;
+  notesUi.currentNote = null;
+  notesUi.order = [];
+  notesUi.reader = null;
+}
+
+async function backToShelf() {
   await flushNoteSave();
-  const tags = state.noteTree?.tags || [];
-  const targetTagId = tagId || notesUi.selectedTagId || notesUi.currentNote?.tagId || tags[0]?.id;
-  if (!targetTagId) return;
-  const targetFolder = tagId ? folder : (notesUi.selectedTagId === targetTagId ? notesUi.selectedFolder : '');
+  resetReader();
+  render();
+}
+
+async function createNewNote(tagId, folder, title = '未命名笔记', focusTitle = true) {
+  const ticket = ++notesUi.ticket;
+  await flushNoteSave();
+  if (ticket !== notesUi.ticket || page !== 'ideas') return;
+  const cur = notesUi.currentNote;
+  tagId = tagId || cur?.tagId || notesUi.tag || state.noteTree?.tags?.[0]?.id;
+  if (!tagId) return openTagEditModal();
+  folder = folder ?? (cur?.tagId === tagId ? cur.folder : '');
+  const { note } = await action({ action: 'noteCreate', tagId, folder, title, body: '' }, false);
+  if (ticket !== notesUi.ticket || page !== 'ideas') return;
+  await flushNoteSave();
+  if (ticket !== notesUi.ticket || page !== 'ideas') return;
+  showNote(note, 'live', '新建笔记已落盘');
+  if (focusTitle) notesUi.reader.rename();
+  else notesUi.reader.focusBody();
+}
+
+async function moveNoteToTarget(note, toTagId, toFolder = '') {
+  await flushNoteSave();
   const res = await action({
-    action: 'noteCreate',
-    tagId: targetTagId,
-    folder: targetFolder,
-    title: initialTitle,
-    body: '',
+    action: 'noteMove', fromTagId: note.tagId, relPath: note.relPath, toTagId, toFolder,
   }, false);
-  notesUi.currentNote = res.note;
-  notesUi.selectedTagId = res.note.tagId;
-  notesUi.selectedFolder = res.note.folder || '';
-  notesUi.collapsedTags.delete(res.note.tagId);
-  if (targetFolder) notesUi.collapsedFolders.delete(`${res.note.tagId}:${targetFolder}`);
-  notesUi.activeBlockIdx = focusTitle ? -1 : 0;
-  notesUi.dirty = false;
-  notesUi.saveStatus = '新建笔记已落盘';
-  render();
-  if (focusTitle) {
-    const titleEl = el('obs-inline-title');
-    if (titleEl) { titleEl.focus(); titleEl.select?.(); }
-  }
+  if (note === notesUi.currentNote) await openNoteByRef(res.tagId, res.relPath);
+  else render();
 }
 
-async function createSubfolderPrompt(tagId = '', parentFolder = '') {
-  const tags = state.noteTree?.tags || [];
-  const targetTag = tags.find((t) => t.id === (tagId || notesUi.selectedTagId || notesUi.currentNote?.tagId)) || tags[0];
-  if (!targetTag) return;
-  const name = prompt(`在标签「${targetTag.name}」${parentFolder ? ` / ${parentFolder}` : ''} 下新建子文件夹：`, '子目录');
-  if (!name || !name.trim()) return;
-  await action({ action: 'noteCreateFolder', tagId: targetTag.id, parentFolder, name: name.trim() }, false);
-  notesUi.collapsedTags.delete(targetTag.id);
-  if (parentFolder) notesUi.collapsedFolders.delete(`${targetTag.id}:${parentFolder}`);
-  render();
-}
-
-async function commitRenameEntry(tagId, relPath, newName, isNote) {
+async function deleteEntry(tagId, entry) {
   await flushNoteSave();
-  const clean = String(newName || '').trim();
-  if (!clean) { notesUi.renaming = null; render(); return; }
-  const res = await action({ action: 'noteRename', tagId, relPath, newName: clean }, false);
-  notesUi.renaming = null;
-  if (isNote && notesUi.currentNote && notesUi.currentNote.tagId === tagId && notesUi.currentNote.relPath === relPath) {
-    notesUi.currentNote.relPath = res.newRelPath;
-    notesUi.currentNote.title = res.title;
-    notesUi.currentNote.filepath = res.filepath;
-  } else if (!isNote && notesUi.currentNote && notesUi.currentNote.tagId === tagId && notesUi.currentNote.relPath.startsWith(relPath + '/')) {
-    const rest = notesUi.currentNote.relPath.slice(relPath.length);
-    await openNoteByRef(tagId, res.newRelPath + rest);
-    return;
-  }
-  render();
-}
-
-async function moveNoteToTarget(fromTagId, relPath, toTagId, toFolder = '') {
-  await flushNoteSave();
-  const wasCurrent = notesUi.currentNote && notesUi.currentNote.tagId === fromTagId && notesUi.currentNote.relPath === relPath;
-  const res = await action({ action: 'noteMove', fromTagId, relPath, toTagId, toFolder }, false);
-  notesUi.collapsedTags.delete(toTagId);
-  if (toFolder) notesUi.collapsedFolders.delete(`${toTagId}:${toFolder}`);
-  if (wasCurrent) {
-    await openNoteByRef(res.tagId, res.relPath);
-  } else {
-    render();
-  }
-}
-
-async function deleteTreeEntry(tagId, relPath, labelText) {
-  await flushNoteSave();
-  if (!confirm(`确定将「${labelText}」移入当前目录的 .trash 回收站吗？`)) return;
-  await action({ action: 'noteDelete', tagId, relPath }, false);
-  if (notesUi.currentNote && notesUi.currentNote.tagId === tagId && (notesUi.currentNote.relPath === relPath || notesUi.currentNote.relPath.startsWith(relPath + '/'))) {
-    notesUi.currentNote = null;
-  }
+  if (!confirm(`确定将「${entry.title || entry.name}」移入当前目录的 .trash 回收站吗？`)) return;
+  await action({ action: 'noteDelete', tagId, relPath: entry.relPath }, false);
+  resetReader();
   render();
 }
 
@@ -902,7 +903,7 @@ function openTagEditModal(tag = null) {
 
   const box = openModal(
     isEdit ? `编辑标签「${tag.name}」` : '新建标签分类',
-    '每篇笔记只归属一个唯一标签，每个标签在文件树中以独立色彩区分并可单独直连一个 Obsidian 目录。'
+    '每篇笔记只归属一个标签。可以为标签选择颜色，并单独绑定 Obsidian 目录。'
   );
   el('save').textContent = isEdit ? '保存标签' : '创建标签';
 
@@ -961,7 +962,7 @@ function openTagEditModal(tag = null) {
         name: nameInput.value.trim(),
         color: chosenColor,
       }, false);
-      notesUi.selectedTagId = res.tag.id;
+      if (!notesUi.currentNote) notesUi.tag = res.tag.id;
       if (notesUi.currentNote && notesUi.currentNote.tagId === res.tag.id) {
         notesUi.currentNote.tagName = res.tag.name;
         notesUi.currentNote.tagColor = res.tag.color;
@@ -977,7 +978,7 @@ function openTagEditModal(tag = null) {
   el('editor').showModal();
 }
 
-/* ---- 弹窗：标签绑定 Obsidian 路径（并集考入 + 原地直连读写） ---- */
+/* ---- 弹窗：标签绑定 Obsidian 路径（并集复制到 + 原地直连读写） ---- */
 
 function openTagObsidianSyncModal(tag) {
   if (!tag) return;
@@ -992,7 +993,7 @@ function openTagObsidianSyncModal(tag) {
   const tagBadge = node(explain, 'span', '', 'obs-tag-pill');
   node(tagBadge, 'span', '', 'tag-dot');
   node(tagBadge, 'span', tag.name);
-  node(explain, 'span', '• 并集规则：本地现有笔记自动考入目标目录，Obsidian 目录里原有的其他笔记全部保留并在本树中可见；同名异文笔记自动另存，绝不覆盖丢失。');
+  node(explain, 'span', '• 并集规则：本地现有笔记自动复制到目标目录，Obsidian 目录里原有的其他笔记全部保留并在刊物中可见；同名异文笔记自动另存，绝不覆盖丢失。');
 
   const drop = node(box, 'div', '', 'import-dropzone');
   const top = node(drop, 'div', '', 'line');
@@ -1069,7 +1070,7 @@ function openTagObsidianSyncModal(tag) {
       }
       const st = res.unionStats || {};
       const extra = st.conflictMerged ? `（另有 ${st.conflictMerged} 篇同名异文笔记安全合并另存）` : '';
-      showBanner(`✓ 标签「${tag.name}」已并集同步至 ${res.obsidianPath}：当前共 ${res.totalInTag} 篇笔记（新考入 ${st.copied || 0} 篇）${extra}`, 'ok');
+      showBanner(`✓ 标签「${tag.name}」已并集同步至 ${res.obsidianPath}：当前共 ${res.totalInTag} 篇笔记（新复制 ${st.copied || 0} 篇）${extra}`, 'ok');
     } catch (err) {
       el('invalid').textContent = err.message;
     } finally {
@@ -1082,8 +1083,9 @@ function openTagObsidianSyncModal(tag) {
 /* ---- 弹窗：Obsidian 快速切换器 (Ctrl + P) ---- */
 
 function openQuickSwitcherModal() {
+  closeFloatingMenu();
   const allNotes = getAllFlatNotes();
-  const box = openModal('快速打开笔记 (Ctrl+P)', '在所有彩色标签文件树中搜索标题、路径或摘要，回车立即切换。');
+  const box = openModal('快速跳转 (Ctrl+K / Ctrl+P)', '搜索全部标签下的标题、路径或摘要，按回车打开。');
   el('save').hidden = true;
 
   const qInput = node(box, 'input', '');
@@ -1103,7 +1105,7 @@ function openQuickSwitcherModal() {
       node(listBox, 'p', '未找到匹配笔记，按回车可直接用该标题新建笔记。', 'sub').style.padding = '10px';
       return;
     }
-    filtered.slice(0, 40).forEach((n, idx) => {
+    filtered.slice(0, Math.max(40, activeIdx + 1)).forEach((n, idx) => {
       const row = node(listBox, 'button', '', 'obs-menu-item' + (idx === activeIdx ? ' is-active' : ''));
       row.type = 'button';
       const left = node(row, 'span', '');
@@ -1114,6 +1116,7 @@ function openQuickSwitcherModal() {
       node(left, 'strong', n.title);
       if (n.folder) node(left, 'small', n.folder);
       node(row, 'small', n.tagName);
+      if (idx === activeIdx) row.scrollIntoView?.({ block: 'nearest' });
       row.onclick = () => {
         el('editor').close();
         openNoteByRef(n.tagId, n.relPath);
@@ -1123,6 +1126,7 @@ function openQuickSwitcherModal() {
 
   qInput.oninput = () => { activeIdx = 0; drawList(); };
   qInput.onkeydown = async (e) => {
+    if (e.isComposing) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); activeIdx = Math.min(activeIdx + 1, Math.max(0, filtered.length - 1)); drawList(); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); activeIdx = Math.max(0, activeIdx - 1); drawList(); }
     else if (e.key === 'Enter') {
@@ -1131,7 +1135,7 @@ function openQuickSwitcherModal() {
       if (filtered[activeIdx]) {
         await openNoteByRef(filtered[activeIdx].tagId, filtered[activeIdx].relPath);
       } else if (qInput.value.trim()) {
-        await createNewNoteInTree('', '', qInput.value.trim(), false);
+        await createNewNote('', '', qInput.value.trim(), false).catch(noteError);
       }
     }
   };
@@ -1152,7 +1156,7 @@ async function navigateWikilink(targetRaw) {
   if (hit) {
     await openNoteByRef(hit.tagId, hit.relPath);
   } else {
-    await createNewNoteInTree(notesUi.currentNote?.tagId || '', notesUi.currentNote?.folder || '', cleanTitle, false);
+    await createNewNote(notesUi.currentNote?.tagId || '', notesUi.currentNote?.folder || '', cleanTitle, false);
   }
 }
 
@@ -1233,7 +1237,7 @@ function checkEditorSuggest(ta, onTextMutated) {
         const afterHasClose = ta.value.slice(pos, pos + 2) === ']]';
         const insertText = `[[${n.title}]]`;
         ta.setRangeText(insertText, startPos, afterHasClose ? pos + 2 : pos, 'end');
-        ta.focus();
+        ta.focus({ preventScroll: true });
         onTextMutated();
       },
     }));
@@ -1245,7 +1249,7 @@ function checkEditorSuggest(ta, onTextMutated) {
         onClick: () => {
           const startPos = pos - wikiM[0].length;
           ta.setRangeText(`[[${wikiM[1].trim()}]]`, startPos, pos, 'end');
-          ta.focus();
+          ta.focus({ preventScroll: true });
           onTextMutated();
         },
       });
@@ -1273,7 +1277,7 @@ function checkEditorSuggest(ta, onTextMutated) {
           if (cmd.cursorOffset) {
             ta.selectionStart = ta.selectionEnd = ta.selectionStart + cmd.cursorOffset;
           }
-          ta.focus();
+          ta.focus({ preventScroll: true });
           onTextMutated();
         },
       })));
@@ -1291,14 +1295,14 @@ function bindRenderedMarkdownInteractions(containerEl, onToggleTaskLine) {
     boxEl.onclick = (e) => {
       e.stopPropagation();
       const lineAttr = Number(boxEl.getAttribute('data-line'));
-      onToggleTaskLine(lineAttr, taskIdx);
+      onToggleTaskLine(lineAttr, taskIdx, boxEl);
     };
   });
   containerEl.querySelectorAll?.('.md-wikilink')?.forEach((wEl) => {
     wEl.onclick = (e) => {
       e.stopPropagation();
       const target = wEl.getAttribute('data-wiki') || wEl.textContent;
-      navigateWikilink(target);
+      navigateWikilink(target).catch(noteError);
     };
   });
   containerEl.querySelectorAll?.('a')?.forEach((aEl) => {
@@ -1325,994 +1329,732 @@ function bindRenderedMarkdownInteractions(containerEl, onToggleTaskLine) {
   });
 }
 
-/* ---- 渲染整个类 Obsidian 笔记工作台 ---- */
-
-function ensureActiveNoteSelected() {
-  const treeData = state.noteTree;
-  if (!treeData?.tags?.length) return;
-
-  // 若当前已打开某篇笔记，校验其仍在树中
-  if (notesUi.currentNote) {
-    const t = treeData.tags.find((x) => x.id === notesUi.currentNote.tagId);
-    if (t) {
-      notesUi.currentNote.tagName = t.name;
-      notesUi.currentNote.tagColor = t.color;
-      notesUi.currentNote.obsidianSynced = t.obsidianSynced;
-      return;
-    }
-    notesUi.currentNote = null;
-  }
-
-  if (!notesUi.selectedTagId || !treeData.tags.some((t) => t.id === notesUi.selectedTagId)) {
-    notesUi.selectedTagId = treeData.tags[0].id;
-  }
-
-  // 自动打开最近更新的一篇笔记
-  const all = getAllFlatNotes();
-  if (all.length && !notesUi.loadingKey) {
-    all.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    openNoteByRef(all[0].tagId, all[0].relPath);
-  }
+function noteMenu(anchor, items) {
+  const rect = anchor.getBoundingClientRect();
+  const menu = openFloatingMenu(rect.left, rect.bottom + 6, items);
+  const bounds = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - bounds.width - 16))}px`;
+  menu.style.top = `${Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - bounds.height - 12))}px`;
 }
 
-function renderNotesWorkspace(rootContainer) {
-  ensureActiveNoteSelected();
-  const treeData = state.noteTree || { palette: FALLBACK_TAG_PALETTE, tags: [], totalNotes: 0 };
-
-  const wsCls = ['obs-workspace'];
-  if (notesUi.hideLeft) wsCls.push('hide-left');
-  if (notesUi.hideRight) wsCls.push('hide-right');
-  const ws = node(rootContainer, 'div', '', wsCls.join(' '));
-  ws.dataset.edTheme = notesUi.edTheme;
-  ws.dataset.edFont = notesUi.edFont;
-  ws.style.setProperty('--ed-font-size', `${notesUi.edFontSize}px`);
-
-  /* ==================== 1. 左侧：彩色单标签文件树 ==================== */
-  const sidebar = node(ws, 'aside', '', 'obs-sidebar');
-  const sideHead = node(sidebar, 'div', '', 'obs-side-head');
-  const sideTools = node(sideHead, 'div', '', 'obs-side-tools');
-  node(sideTools, 'span', `文件树 · ${treeData.totalNotes || 0}`, 'obs-side-title');
-
-  const iconBar = node(sideTools, 'div', '', 'obs-icon-bar');
-  const mkIconBtn = (d, tip, fn) => {
-    const b = node(iconBar, 'button', '', 'obs-icon-btn');
-    b.setAttribute('aria-label', tip);
-    const ns = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('aria-hidden', 'true');
-    const path = document.createElementNS(ns, 'path');
-    path.setAttribute('d', d);
-    svg.appendChild(path);
-    b.appendChild(svg);
-    b.type = 'button';
-    b.title = tip;
-    b.onclick = async (e) => {
-      e.stopPropagation();
-      try { await fn(); } catch (err) { el('error').textContent = err.message || String(err); }
-    };
-    return b;
-  };
-  mkIconBtn('M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8L14 2v6h6M9 14h6m-3-3v6', '在当前标签下新建 Markdown 笔记 (Ctrl+N)', () => createNewNoteInTree());
-  mkIconBtn('M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM9 13h6m-3-3v6', '在当前标签下新建子文件夹', () => createSubfolderPrompt());
-  mkIconBtn('M3 3h9l10 10-9 9L3 12ZM8 7a1 1 0 1 0 0 2 1 1 0 1 0 0-2M11 14h5m-2.5-2.5v5', '新增彩色标签分类', () => openTagEditModal(null));
-  mkIconBtn('M21 4v6h-6M3 20v-6h6M21 10a9 9 0 0 0-17-2M3 14a9 9 0 0 0 17 2', '重新扫描磁盘与 Obsidian 同步目录', async () => {
-    await flushNoteSave();
-    await action({ action: 'noteTree' }, false);
-    if (notesUi.currentNote) {
-      await openNoteByRef(notesUi.currentNote.tagId, notesUi.currentNote.relPath);
-    } else {
-      render();
+function folderPaths(tag) {
+  const folders = [];
+  function walk(items) {
+    for (const item of items || []) {
+      if (item.type !== 'folder') continue;
+      folders.push(item);
+      walk(item.children);
     }
-  });
+  }
+  walk(tag.children);
+  return folders;
+}
 
-  const searchIn = node(sideHead, 'input', '', 'obs-tree-search');
-  searchIn.placeholder = '搜索笔记标题或正文片段…';
-  searchIn.value = notesUi.treeQuery;
+function folderMenu(anchor, tag, folder) {
+  const rel = folder?.relPath || '';
+  noteMenu(anchor, [
+    { label: '在此新建笔记', onClick: () => createNewNote(tag.id, rel) },
+    { label: '新建子文件夹', onClick: async () => {
+      const name = prompt(`在「${tag.name}/${rel}」下新建子文件夹`, '子目录')?.trim();
+      if (!name) return;
+      await action({ action: 'noteCreateFolder', tagId: tag.id, parentFolder: rel, name });
+    } },
+    ...(folder ? [
+      { label: '重命名文件夹', onClick: async () => {
+        const newName = prompt('重命名文件夹', folder.name)?.trim();
+        if (newName && newName !== folder.name) await action({ action: 'noteRename', tagId: tag.id, relPath: rel, newName });
+      } },
+      { label: '移入 .trash 回收站', danger: true, onClick: () => deleteEntry(tag.id, folder) },
+    ] : []),
+  ]);
+}
 
-  const treeScroll = node(sidebar, 'div', '', 'obs-tree-scroll');
+function tagMenu(anchor, tag) {
+  noteMenu(anchor, [
+    { label: '编辑标签与颜色', onClick: () => openTagEditModal(tag) },
+    { label: tag.obsidianPath ? '更改 / 解绑 Obsidian 路径' : '绑定 Obsidian 路径（取并集）', onClick: () => openTagObsidianSyncModal(tag) },
+    { label: '在资源管理器中打开目录', onClick: () => action({ action: 'openNotePath', targetPath: tag.activeRoot }, false) },
+    { label: '管理子文件夹', onClick: () => noteMenu(anchor, [
+      { label: '标签根目录', onClick: () => folderMenu(anchor, tag) },
+      ...folderPaths(tag).map(f => ({ label: f.relPath, onClick: () => folderMenu(anchor, tag, f) })),
+    ]) },
+  ]);
+}
 
-  function drawTreeNodes() {
-    treeScroll.replaceChildren();
-    const q = notesUi.treeQuery.toLowerCase().trim();
+function renderShelf(ws, tags) {
+  if (!tags.some(t => t.id === notesUi.tag)) notesUi.tag = '';
+  const shelf = node(ws, 'div', '', 'obs-gallery-wrap');
+  shelf.id = 'note-shelf';
+  const head = node(shelf, 'div', '', 'obs-gallery-head');
+  node(head, 'h1', '想法刊物', 'obs-gallery-title');
+  const sort = node(head, 'div', '', 'mode-seg');
+  for (const [id, name] of [['recent', '最近'], ['title', '标题']]) {
+    const b = button(sort, name, () => { notesUi.sort = id; notesUi.shelfTop = 0; render(); }, notesUi.sort === id ? 'active' : '');
+    b.setAttribute('aria-pressed', String(notesUi.sort === id));
+  }
 
-    const itemMatches = (it) => {
-      if (!q) return true;
-      if (it.type === 'note') return `${it.title} ${it.snippet || ''} ${it.relPath}`.toLowerCase().includes(q);
-      if (it.type === 'folder') return it.name.toLowerCase().includes(q) || (it.children || []).some(itemMatches);
-      return false;
-    };
+  const search = node(head, 'div', '', 'shelf-search');
+  const input = node(search, 'input');
+  input.type = 'search';
+  input.placeholder = '搜索标题、标签或摘要';
+  input.setAttribute('aria-label', input.placeholder);
+  input.value = notesUi.query;
+  const quick = button(search, 'Ctrl K', openQuickSwitcherModal, 'quick-trigger');
+  quick.title = '快速跳转 (Ctrl+K / Ctrl+P)';
+  quick.setAttribute('aria-label', quick.title);
+  const scan = button(head, '', async () => {
+    await action({ action: 'noteTree' });
+    showBanner('已重新扫描本地笔记和 Obsidian 目录');
+  }, 'shelf-rescan');
+  scan.title = '重新扫描磁盘与 Obsidian 同步目录';
+  scan.setAttribute('aria-label', scan.title);
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', 'M21 4v6h-6M3 20v-6h6M21 10a9 9 0 0 0-17-2M3 14a9 9 0 0 0 17 2');
+  svg.append(path);
+  scan.append(svg);
+  button(head, '＋ 新建笔记', () => createNewNote(), 'primary').title = '新建笔记 (Ctrl+N)';
 
-    for (const tag of treeData.tags || []) {
-      const visibleChildren = q ? (tag.children || []).filter(itemMatches) : (tag.children || []);
-      if (q && !visibleChildren.length && !tag.name.toLowerCase().includes(q)) continue;
-
-      const group = node(treeScroll, 'div', '', 'tree-tag-group');
-      applyTagVars(group, tag.color);
-
-      const isCollapsed = !q && notesUi.collapsedTags.has(tag.id);
-      const tagRow = node(group, 'div', '', 'tree-row tree-tag-row' + (notesUi.selectedTagId === tag.id && !notesUi.currentNote ? ' is-active' : ''));
-      node(tagRow, 'span', isCollapsed ? '▸' : '▾', 'tree-chev');
-      node(tagRow, 'span', '', 'tag-dot');
-      const tLabel = node(tagRow, 'span', tag.name, 'tree-label');
-      tLabel.title = tag.obsidianPath ? `已直连 Obsidian：${tag.obsidianPath}` : `本地存储：${tag.activeRoot || ''}`;
-
-      if (tag.obsidianSynced) {
-        const badge = node(tagRow, 'span', 'Obsidian', 'tree-sync-badge');
-        badge.title = `与 Obsidian 路径实时共享并集：${tag.obsidianPath}`;
-      } else if (tag.obsidianMissing) {
-        const badge = node(tagRow, 'span', '路径离线', 'tree-sync-badge warn');
-        badge.title = `绑定的路径暂不可用：${tag.obsidianPath}`;
-      }
-
-      node(tagRow, 'span', String(tag.noteCount || 0), 'tree-count');
-      const acts = node(tagRow, 'span', '', 'tree-hover-acts');
-      const addBtn = node(acts, 'button', '＋', 'tree-act-btn');
-      addBtn.type = 'button';
-      addBtn.title = `在「${tag.name}」下新建笔记`;
-      addBtn.onclick = (e) => { e.stopPropagation(); createNewNoteInTree(tag.id, ''); };
-
-      const syncBtn = node(acts, 'button', '⇄', 'tree-act-btn');
-      syncBtn.type = 'button';
-      syncBtn.title = tag.obsidianPath ? `管理 Obsidian 同步路径 (${tag.obsidianPath})` : `将「${tag.name}」绑定同步至 Obsidian 路径`;
-      syncBtn.onclick = (e) => { e.stopPropagation(); openTagObsidianSyncModal(tag); };
-
-      const moreBtn = node(acts, 'button', '⋯', 'tree-act-btn');
-      moreBtn.type = 'button';
-      moreBtn.title = '标签更多操作';
-      const showTagContext = (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        openFloatingMenu(ev.clientX || 180, ev.clientY || 140, [
-          { label: '在此标签下新建笔记', hint: 'Ctrl+N', onClick: () => createNewNoteInTree(tag.id, '') },
-          { label: '在此标签下新建子文件夹', onClick: () => createSubfolderPrompt(tag.id, '') },
-          '---',
-          { label: tag.obsidianPath ? '更改 / 解绑 Obsidian 同步路径…' : '绑定 Obsidian 同步路径（取并集）…', onClick: () => openTagObsidianSyncModal(tag) },
-          { label: '修改标签名称与专属颜色…', onClick: () => openTagEditModal(tag) },
-          { label: '在资源管理器中打开目录', onClick: () => action({ action: 'openNotePath', targetPath: tag.activeRoot }, false) },
-          ...(tag.noteCount === 0 && (treeData.tags?.length || 0) > 1
-            ? ['---', { label: '删除此空标签', danger: true, onClick: async () => { await action({ action: 'noteTagDelete', id: tag.id }, false); render(); } }]
-            : []),
-        ]);
-      };
-      moreBtn.onclick = showTagContext;
-      tagRow.oncontextmenu = showTagContext;
-
-      tagRow.onclick = () => {
-        notesUi.selectedTagId = tag.id;
-        notesUi.selectedFolder = '';
-        if (notesUi.collapsedTags.has(tag.id)) notesUi.collapsedTags.delete(tag.id);
-        else notesUi.collapsedTags.add(tag.id);
-        drawTreeNodes();
-      };
-
-      // 支持拖拽笔记到标签行 -> 直接变更该笔记的唯一标签并移动底层文件
-      tagRow.ondragover = (e) => { e.preventDefault(); tagRow.classList.add('is-drop-target'); };
-      tagRow.ondragleave = () => tagRow.classList.remove('is-drop-target');
-      tagRow.ondrop = async (e) => {
+  const filters = node(shelf, 'div', '', 'obs-gallery-filters');
+  const chip = (id, name, count, tag) => {
+    const b = button(filters, '', () => {
+      notesUi.tag = id;
+      notesUi.shelfTop = 0;
+      render();
+    }, 'obs-gchip' + (notesUi.tag === id ? ' active' : ''));
+    b.setAttribute('aria-pressed', String(notesUi.tag === id));
+    b.title = name;
+    if (tag) {
+      applyTagVars(b, tag.color);
+      node(b, 'span', '', 'tag-dot');
+      b.oncontextmenu = e => { e.preventDefault(); tagMenu(b, tag); };
+      b.ondragover = e => { e.preventDefault(); b.classList.add('is-drop-target'); };
+      b.ondragleave = () => b.classList.remove('is-drop-target');
+      b.ondrop = e => {
         e.preventDefault();
-        tagRow.classList.remove('is-drop-target');
-        try {
-          const payload = JSON.parse(e.dataTransfer.getData('text/plain'));
-          if (payload?.tagId && payload?.relPath) {
-            await moveNoteToTarget(payload.tagId, payload.relPath, tag.id, '');
-          }
-        } catch { /* ignore invalid drag */ }
+        b.classList.remove('is-drop-target');
+        const key = e.dataTransfer.getData('application/x-zian-note');
+        const note = cards.find(n => JSON.stringify([n.tagId, n.relPath]) === key);
+        if (note && note.tagId !== id) moveNoteToTarget(note, id).catch(noteError);
       };
-
-      if (isCollapsed) continue;
-
-      const renderSubItems = (items, depth) => {
-        for (const it of items) {
-          if (q && !itemMatches(it)) continue;
-          if (it.type === 'folder') {
-            const fKey = `${tag.id}:${it.relPath}`;
-            const fCollapsed = !q && notesUi.collapsedFolders.has(fKey);
-            const fRow = node(group, 'div', '', 'tree-row');
-            fRow.style.paddingLeft = `${16 + depth * 15}px`;
-            node(fRow, 'span', fCollapsed ? '▸' : '▾', 'tree-chev');
-
-            if (notesUi.renaming && notesUi.renaming.kind === 'folder' && notesUi.renaming.tagId === tag.id && notesUi.renaming.relPath === it.relPath) {
-              const rIn = node(fRow, 'input', '', 'tree-inline-input');
-              rIn.value = it.name;
-              rIn.onclick = (e) => e.stopPropagation();
-              rIn.onkeydown = (e) => {
-                if (e.key === 'Enter') { e.preventDefault(); commitRenameEntry(tag.id, it.relPath, rIn.value, false); }
-                else if (e.key === 'Escape') { notesUi.renaming = null; drawTreeNodes(); }
-              };
-              rIn.onblur = () => commitRenameEntry(tag.id, it.relPath, rIn.value, false);
-              setTimeout(() => { rIn.focus(); rIn.select?.(); }, 0);
-            } else {
-              node(fRow, 'span', `📁 ${it.name}`, 'tree-label');
-              const fActs = node(fRow, 'span', '', 'tree-hover-acts');
-              const fAdd = node(fActs, 'button', '＋', 'tree-act-btn');
-              fAdd.type = 'button';
-              fAdd.title = '在此文件夹内新建笔记';
-              fAdd.onclick = (e) => { e.stopPropagation(); createNewNoteInTree(tag.id, it.relPath); };
-              const fMore = node(fActs, 'button', '⋯', 'tree-act-btn');
-              fMore.type = 'button';
-              const showFolderMenu = (ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                openFloatingMenu(ev.clientX || 200, ev.clientY || 180, [
-                  { label: '在此文件夹新建笔记', onClick: () => createNewNoteInTree(tag.id, it.relPath) },
-                  { label: '新建子文件夹', onClick: () => createSubfolderPrompt(tag.id, it.relPath) },
-                  { label: '重命名文件夹', onClick: () => { notesUi.renaming = { kind: 'folder', tagId: tag.id, relPath: it.relPath }; drawTreeNodes(); } },
-                  '---',
-                  { label: '移入 .trash 回收站', danger: true, onClick: () => deleteTreeEntry(tag.id, it.relPath, it.name) },
-                ]);
-              };
-              fMore.onclick = showFolderMenu;
-              fRow.oncontextmenu = showFolderMenu;
-            }
-
-            fRow.onclick = () => {
-              notesUi.selectedTagId = tag.id;
-              notesUi.selectedFolder = it.relPath;
-              if (notesUi.collapsedFolders.has(fKey)) notesUi.collapsedFolders.delete(fKey);
-              else notesUi.collapsedFolders.add(fKey);
-              drawTreeNodes();
-            };
-            fRow.ondragover = (e) => { e.preventDefault(); fRow.classList.add('is-drop-target'); };
-            fRow.ondragleave = () => fRow.classList.remove('is-drop-target');
-            fRow.ondrop = async (e) => {
-              e.preventDefault();
-              fRow.classList.remove('is-drop-target');
-              try {
-                const payload = JSON.parse(e.dataTransfer.getData('text/plain'));
-                if (payload?.tagId && payload?.relPath) {
-                  await moveNoteToTarget(payload.tagId, payload.relPath, tag.id, it.relPath);
-                }
-              } catch { /* ignore */ }
-            };
-
-            if (!fCollapsed && it.children?.length) {
-              renderSubItems(it.children, depth + 1);
-            }
-          } else if (it.type === 'note') {
-            const isActive = notesUi.currentNote && notesUi.currentNote.tagId === tag.id && notesUi.currentNote.relPath === it.relPath;
-            const nRow = node(group, 'div', '', 'tree-row' + (isActive ? ' is-active' : ''));
-            nRow.style.paddingLeft = `${20 + depth * 15}px`;
-            nRow.draggable = true;
-            nRow.ondragstart = (e) => {
-              e.dataTransfer?.setData('text/plain', JSON.stringify({ tagId: tag.id, relPath: it.relPath }));
-            };
-
-            if (notesUi.renaming && notesUi.renaming.kind === 'note' && notesUi.renaming.tagId === tag.id && notesUi.renaming.relPath === it.relPath) {
-              const rIn = node(nRow, 'input', '', 'tree-inline-input');
-              rIn.value = it.title;
-              rIn.onclick = (e) => e.stopPropagation();
-              rIn.onkeydown = (e) => {
-                if (e.key === 'Enter') { e.preventDefault(); commitRenameEntry(tag.id, it.relPath, rIn.value, true); }
-                else if (e.key === 'Escape') { notesUi.renaming = null; drawTreeNodes(); }
-              };
-              rIn.onblur = () => commitRenameEntry(tag.id, it.relPath, rIn.value, true);
-              setTimeout(() => { rIn.focus(); rIn.select?.(); }, 0);
-            } else {
-              const lbl = node(nRow, 'span', it.title, 'tree-label');
-              if (it.snippet) lbl.title = it.snippet;
-              const nActs = node(nRow, 'span', '', 'tree-hover-acts');
-              const nMore = node(nActs, 'button', '⋯', 'tree-act-btn');
-              nMore.type = 'button';
-
-              const showNoteMenu = (ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                const otherTags = (treeData.tags || []).filter((x) => x.id !== tag.id);
-                const fullPath = `${tag.activeRoot}\\${it.relPath.replace(/\//g, '\\')}`;
-                openFloatingMenu(ev.clientX || 200, ev.clientY || 200, [
-                  { label: '重命名笔记 (F2)', onClick: () => { notesUi.renaming = { kind: 'note', tagId: tag.id, relPath: it.relPath }; drawTreeNodes(); } },
-                  { label: '在 Obsidian 中打开', onClick: () => { if (typeof window !== 'undefined') window.open?.('obsidian://open?path=' + encodeURIComponent(fullPath)); } },
-                  { label: '在资源管理器中定位', onClick: () => action({ action: 'openNotePath', targetPath: fullPath }, false) },
-                  ...(otherTags.length ? ['---', ...otherTags.map((ot) => ({
-                    label: `更改标签为「${ot.name}」`,
-                    dotColor: getColorInfo(ot.color).hex,
-                    onClick: () => moveNoteToTarget(tag.id, it.relPath, ot.id, ''),
-                  }))] : []),
-                  '---',
-                  { label: '移入 .trash 回收站', danger: true, onClick: () => deleteTreeEntry(tag.id, it.relPath, it.title) },
-                ]);
-              };
-              nMore.onclick = showNoteMenu;
-              nRow.oncontextmenu = showNoteMenu;
-              nRow.ondblclick = (e) => {
-                e.stopPropagation();
-                notesUi.renaming = { kind: 'note', tagId: tag.id, relPath: it.relPath };
-                drawTreeNodes();
-              };
-            }
-
-            nRow.onclick = () => {
-              if (!isActive) openNoteByRef(tag.id, it.relPath);
-            };
-          }
-        }
-      };
-
-      renderSubItems(visibleChildren, 1);
     }
-  }
-
-  searchIn.oninput = () => {
-    notesUi.treeQuery = searchIn.value;
-    drawTreeNodes();
+    node(b, 'span', name, 'chip-name');
+    node(b, 'span', String(count), 'chip-count');
   };
-  drawTreeNodes();
+  chip('', '全部', state.noteTree?.totalNotes || 0);
+  for (const tag of tags) chip(tag.id, tag.name, tag.noteCount, tag);
+  button(filters, '＋ 标签', () => openTagEditModal(), 'obs-icon-btn').title = '新增标签';
+  button(filters, '管理标签', b => noteMenu(b, tags.map(t => ({
+    label: t.name, hint: t.obsidianMissing ? '路径离线' : t.obsidianSynced ? 'Obsidian' : '本地',
+    dotColor: getColorInfo(t.color).hex, onClick: () => tagMenu(b, t),
+  }))), 'obs-icon-btn').disabled = !tags.length;
 
-  /* ==================== 2. 中央：Obsidian 编辑画布 ==================== */
-  const mainPane = node(ws, 'section', '', 'obs-main');
-  const cur = notesUi.currentNote;
-  const curTag = (treeData.tags || []).find((t) => t.id === (cur?.tagId || notesUi.selectedTagId)) || treeData.tags?.[0];
-  if (curTag) applyTagVars(mainPane, curTag.color);
-
-  // 顶部标签栏 / 面包屑 + 视图切换
-  const topbar = node(mainPane, 'div', '', 'obs-topbar');
-  const toggleLeftBtn = node(topbar, 'button', '☰', 'obs-icon-btn');
-  toggleLeftBtn.type = 'button';
-  toggleLeftBtn.title = '折叠/展开左侧文件树 (Ctrl+\\)';
-  toggleLeftBtn.onclick = () => { notesUi.hideLeft = !notesUi.hideLeft; render(); };
-
-  const crumbs = node(topbar, 'div', '', 'obs-crumbs');
-  if (cur && curTag) {
-    const tagCrumb = node(crumbs, 'span', '', 'obs-crumb-tag');
-    applyTagVars(tagCrumb, curTag.color);
-    node(tagCrumb, 'span', '', 'tag-dot');
-    node(tagCrumb, 'span', curTag.name);
-    tagCrumb.title = '点击切换此笔记的唯一归属标签';
-    tagCrumb.onclick = (e) => {
-      e.stopPropagation();
-      const rect = tagCrumb.getBoundingClientRect ? tagCrumb.getBoundingClientRect() : { left: 320, bottom: 100 };
-      openFloatingMenu(rect.left, rect.bottom + 6, (treeData.tags || []).map((t) => ({
-        label: t.name,
-        dotColor: getColorInfo(t.color).hex,
-        active: t.id === cur.tagId,
-        hint: t.obsidianSynced ? '已连 Obsidian' : '',
-        onClick: () => { if (t.id !== cur.tagId) moveNoteToTarget(cur.tagId, cur.relPath, t.id, ''); },
-      })));
-    };
-    if (cur.folder) {
-      node(crumbs, 'span', '/');
-      node(crumbs, 'span', cur.folder);
-    }
-    node(crumbs, 'span', '/');
-    node(crumbs, 'span', `${cur.title}.md`, 'obs-crumb-file');
-  } else {
-    node(crumbs, 'span', curTag ? `当前分类：${curTag.name}` : '笔记工作区');
-  }
-
-  const topRight = node(topbar, 'div', '', 'line push');
-  const saveInd = node(topRight, 'small', notesUi.saveStatus);
-  saveInd.id = 'obs-save-indicator';
-
-  const quickBtn = node(topRight, 'button', '⌕ 快速跳转', 'obs-icon-btn');
-  quickBtn.type = 'button';
-  quickBtn.title = '快速搜索切换笔记 (Ctrl+P)';
-  quickBtn.onclick = () => openQuickSwitcherModal();
-
-  const modeSeg = node(topRight, 'div', '', 'mode-seg');
-  for (const [mKey, mLabel, mTip] of [
-    ['gallery', '刊物', '双列刊物卡片流浏览全部或指定标签的想法笔记'],
-    ['live', '实时预览', '像 Obsidian 一样原地混排：光标块展开 Markdown 源码，失焦块即时渲染排版 (Ctrl+E)'],
-    ['source', '源码', '整篇 Markdown 纯源码编辑模式 (Ctrl+E)'],
-    ['preview', '阅读', '杂志纸感只读排版阅读视图，支持直接勾选待办与点击双链跳转'],
-  ]) {
-    const mb = node(modeSeg, 'button', mLabel, notesUi.mode === mKey ? 'active' : '');
-    mb.type = 'button';
-    mb.title = mTip;
-    mb.onclick = () => {
-      notesUi.mode = mKey;
-      notesUi.prefsOpen = false;
-      notesUi.activeBlockIdx = -1;
-      render();
-    };
-  }
-
-  const aaBtn = node(topRight, 'button', 'Aa', 'obs-icon-btn');
-  aaBtn.type = 'button';
-  aaBtn.title = '阅读纸色、字体与字号设置';
-  aaBtn.style.fontWeight = '600';
-  aaBtn.onclick = (e) => {
-    e.stopPropagation();
-    notesUi.prefsOpen = !notesUi.prefsOpen;
-    render();
-  };
-
-  const toggleRightBtn = node(topRight, 'button', '大纲', 'obs-icon-btn');
-  toggleRightBtn.type = 'button';
-  toggleRightBtn.title = '显示/隐藏右侧大纲与反向链接面板';
-  toggleRightBtn.onclick = () => { notesUi.hideRight = !notesUi.hideRight; render(); };
-
-  if (notesUi.prefsOpen) {
-    const pop = node(topbar, 'div', '', 'ed-prefs-pop');
-    pop.onclick = (e) => e.stopPropagation();
-    const mkRow = (label, options, currentVal, onPick) => {
-      const row = node(pop, 'div', '', 'ed-prefs-row');
-      node(row, 'span', label);
-      const seg = node(row, 'div', '', 'ed-seg');
-      for (const [val, txt] of options) {
-        const b = node(seg, 'button', txt, currentVal === val ? 'active' : '');
-        b.type = 'button';
-        b.onclick = () => onPick(val);
-      }
-    };
-    mkRow('纸色', [['paper', '暖纸'], ['pure', '清爽'], ['night', '夜读']], notesUi.edTheme, (v) => {
-      notesUi.edTheme = v;
-      try { localStorage.setItem('zian-ed-theme', v); } catch {}
-      render();
-    });
-    mkRow('字体', [['serif', '宋体'], ['kai', '文楷'], ['sans', '黑体']], notesUi.edFont, (v) => {
-      notesUi.edFont = v;
-      try { localStorage.setItem('zian-ed-font', v); } catch {}
-      render();
-    });
-    const sizeRow = node(pop, 'div', '', 'ed-prefs-row');
-    node(sizeRow, 'span', '字号');
-    const sizeSeg = node(sizeRow, 'div', '', 'ed-seg');
-    const decB = node(sizeSeg, 'button', 'A-');
-    decB.type = 'button';
-    decB.onclick = () => {
-      notesUi.edFontSize = Math.max(14, Number((notesUi.edFontSize - 1).toFixed(1)));
-      try { localStorage.setItem('zian-ed-font-size', String(notesUi.edFontSize)); } catch {}
-      render();
-    };
-    node(sizeSeg, 'span', `${notesUi.edFontSize}px`).style.cssText = 'padding:3px 8px;font-size:11.8px;color:var(--ed-ink);font-variant-numeric:tabular-nums;';
-    const incB = node(sizeSeg, 'button', 'A+');
-    incB.type = 'button';
-    incB.onclick = () => {
-      notesUi.edFontSize = Math.min(22, Number((notesUi.edFontSize + 1).toFixed(1)));
-      try { localStorage.setItem('zian-ed-font-size', String(notesUi.edFontSize)); } catch {}
-      render();
-    };
-  }
-
-  // 刊物卡片流浏览视图
-  if (notesUi.mode === 'gallery') {
-    const galleryScroll = node(mainPane, 'div', '', 'obs-canvas-scroll');
-    const wrap = node(galleryScroll, 'div', '', 'obs-gallery-wrap');
-    const head = node(wrap, 'div', '', 'obs-gallery-head');
-    const headLeft = node(head, 'div');
-    node(headLeft, 'h2', '想法刊物', 'obs-gallery-title');
-    node(headLeft, 'p', '点开任意卡片即可进入杂志纸感视图阅读与编辑', 'obs-gallery-sub');
-    button(head, '＋ 新建笔记', () => createNewNoteInTree(), 'primary');
-
-    const filters = node(wrap, 'div', '', 'obs-gallery-filters');
-    const mkFilterChip = (id, label, colorHex) => {
-      const ch = node(filters, 'button', '', 'obs-gchip' + (notesUi.galleryTagFilter === id ? ' active' : ''));
-      ch.type = 'button';
-      if (colorHex) {
-        const d = node(ch, 'span', '', 'tag-dot');
-        d.style.background = notesUi.galleryTagFilter === id ? '#fff' : colorHex;
-      }
-      node(ch, 'span', label);
-      ch.onclick = () => { notesUi.galleryTagFilter = id; render(); };
-    };
-    mkFilterChip('all', `全部 · ${treeData.totalNotes || 0}`, '');
-    for (const t of treeData.tags || []) {
-      mkFilterChip(t.id, `${t.name} · ${t.noteCount || 0}`, getColorInfo(t.color).hex);
-    }
-
-    const q = notesUi.treeQuery.toLowerCase().trim();
-    const cards = getAllFlatNotes()
-      .filter((n) => notesUi.galleryTagFilter === 'all' || n.tagId === notesUi.galleryTagFilter)
-      .filter((n) => !q || `${n.title} ${n.snippet || ''} ${n.tagName || ''}`.toLowerCase().includes(q))
-      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-
+  const grid = node(shelf, 'div', '', 'obs-gallery-grid');
+  let cards;
+  function drawCards() {
+    cards = shelfNotes();
+    grid.replaceChildren();
     if (!cards.length) {
-      const emp = node(wrap, 'div', '', 'obs-empty-pane');
-      node(emp, 'p', '当前筛选下暂无想法笔记，点右上角新建一篇吧。', 'sub');
-    } else {
-      const grid = node(wrap, 'div', '', 'obs-gallery-grid');
-      for (const n of cards) {
-        const tagObj = (treeData.tags || []).find((t) => t.id === n.tagId);
-        const card = node(grid, 'button', '', 'obs-digest-card');
-        card.type = 'button';
-        applyTagVars(card, n.tagColor);
-
-        const cov = node(card, 'div', '', 'obs-digest-cover');
-        const tBadge = node(cov, 'span', '', 'obs-digest-tag');
-        node(tBadge, 'span', '', 'tag-dot');
-        node(tBadge, 'span', n.tagName || '未分类');
-        if (tagObj?.obsidianSynced) {
-          node(cov, 'small', 'Obsidian').style.color = 'var(--ed-ink-3)';
-        }
-
-        const bd = node(card, 'div', '', 'obs-digest-body');
-        node(bd, 'h3', n.title, 'obs-digest-title');
-        node(bd, 'p', n.snippet || '暂无摘要，点击进入阅读或补充正文…', 'obs-digest-excerpt');
-        const ft = node(bd, 'div', '', 'obs-digest-foot');
-        const dt = n.updatedAt ? new Date(n.updatedAt).toLocaleDateString('zh-CN') : '最近';
-        node(ft, 'span', dt);
-        node(ft, 'span', '打开阅读 →');
-
-        card.onclick = async () => {
-          notesUi.mode = 'preview';
-          await openNoteByRef(n.tagId, n.relPath);
-        };
-      }
+      const empty = node(grid, 'div', '', 'obs-empty-pane');
+      node(empty, 'p', notesUi.query ? '没有匹配的笔记' : '这里还没有笔记');
+      if (notesUi.query) button(empty, '清空搜索', () => { input.value = ''; input.oninput(); input.focus(); }, 'soft');
+      else button(empty, '＋ 写下第一篇', () => createNewNote(), 'primary');
     }
-
-    node(ws, 'aside', '', 'obs-aside');
-    return;
-  }
-
-  // 无打开笔记时的空白引导页
-  if (!cur) {
-    const emptyPane = node(mainPane, 'div', '', 'obs-empty-pane');
-    node(emptyPane, 'h2', '选择左侧笔记或直接新建一篇构思');
-    node(emptyPane, 'p', '每篇笔记按唯一彩色标签归入文件树；任意标签均可绑定本机 Obsidian 路径实现并集直连同步。', 'sub');
-    const actLine = node(emptyPane, 'div', '', 'line');
-    actLine.style.marginTop = '12px';
-    button(actLine, '＋ 新建笔记 (Ctrl+N)', () => createNewNoteInTree(), 'primary');
-    if (curTag) {
-      button(actLine, `⇄ 绑定「${curTag.name}」到 Obsidian 路径`, () => openTagObsidianSyncModal(curTag), 'soft');
-    }
-    node(ws, 'aside', '', 'obs-aside');
-    return;
-  }
-
-  // 主滚动文档画布（杂志纸感：淡色渐变页头 + 暖纸正文容器）
-  const canvasScroll = node(mainPane, 'div', '', 'obs-canvas-scroll');
-  const doc = node(canvasScroll, 'div', '', 'obs-doc');
-  const docHero = node(doc, 'div', '', 'obs-doc-hero');
-  if (curTag) applyTagVars(docHero, curTag.color);
-
-  // A) Obsidian 内联大标题（对应磁盘 .md 文件名）
-  const titleInput = node(docHero, 'input', '', 'obs-inline-title');
-  titleInput.id = 'obs-inline-title';
-  titleInput.value = cur.title;
-  titleInput.placeholder = '无标题笔记';
-  titleInput.readOnly = notesUi.mode === 'preview';
-  const applyTitleRename = async () => {
-    const nextTitle = titleInput.value.trim();
-    if (!nextTitle || nextTitle === cur.title) {
-      titleInput.value = cur.title;
-      return;
-    }
-    try {
-      await commitRenameEntry(cur.tagId, cur.relPath, nextTitle, true);
-    } catch (err) {
-      el('error').textContent = err.message;
-      titleInput.value = cur.title;
-    }
-  };
-  titleInput.onblur = applyTitleRename;
-  titleInput.onkeydown = async (e) => {
-    if (e.key === 'Enter' || e.key === 'ArrowDown') {
-      e.preventDefault();
-      await applyTitleRename();
-      notesUi.activeBlockIdx = 0;
-      notesUi.focusCursor = 'start';
-      render();
-    }
-  };
-
-  // B) Obsidian 文档属性栏（单标签彩色选择 + Obsidian 同步状态直连）
-  const props = node(docHero, 'div', '', 'obs-props');
-  const tagPropRow = node(props, 'div', '', 'obs-prop-row');
-  node(tagPropRow, 'span', '唯一标签', 'obs-prop-key');
-  const tagSelector = node(tagPropRow, 'button', '', 'obs-tag-pill');
-  tagSelector.type = 'button';
-  if (curTag) applyTagVars(tagSelector, curTag.color);
-  node(tagSelector, 'span', '', 'tag-dot');
-  node(tagSelector, 'span', `${curTag ? curTag.name : cur.tagName} ▾`);
-  tagSelector.onclick = (e) => {
-    e.stopPropagation();
-    const rect = tagSelector.getBoundingClientRect ? tagSelector.getBoundingClientRect() : { left: 360, bottom: 180 };
-    openFloatingMenu(rect.left, rect.bottom + 6, [
-      ...(treeData.tags || []).map((t) => ({
-        label: t.name,
-        dotColor: getColorInfo(t.color).hex,
-        active: t.id === cur.tagId,
-        hint: t.id === cur.tagId ? '当前标签' : (t.obsidianSynced ? '移入并同步 Obsidian' : '移入此分类'),
-        onClick: () => { if (t.id !== cur.tagId) moveNoteToTarget(cur.tagId, cur.relPath, t.id, ''); },
-      })),
-      '---',
-      { label: '＋ 新建标签分类…', onClick: () => openTagEditModal(null) },
-    ]);
-  };
-
-  const syncPropRow = node(props, 'div', '', 'obs-prop-row');
-  node(syncPropRow, 'span', '同步位置', 'obs-prop-key');
-  if (curTag?.obsidianSynced) {
-    node(syncPropRow, 'small', `已直连 Obsidian 目录：${curTag.obsidianPath}`, 'mono');
-    const obsLink = node(syncPropRow, 'a', '在 Obsidian 打开 ↗');
-    obsLink.href = 'obsidian://open?path=' + encodeURIComponent(cur.filepath);
-    obsLink.style.fontSize = '12px';
-    button(syncPropRow, '同步设置', () => openTagObsidianSyncModal(curTag), 'obs-icon-btn');
-  } else {
-    node(syncPropRow, 'small', '本地文件树存储（未绑定外部 Obsidian 路径）');
-    if (curTag) {
-      button(syncPropRow, '⇄ 绑定此标签到 Obsidian 路径…', () => openTagObsidianSyncModal(curTag), 'obs-icon-btn');
+    for (const n of cards) {
+      const tag = tags.find(t => t.id === n.tagId);
+      const card = button(grid, '', () => openNoteByRef(n.tagId, n.relPath), 'obs-digest-card');
+      card.title = n.relPath;
+      card.draggable = true;
+      card.ondragstart = e => e.dataTransfer.setData('application/x-zian-note', JSON.stringify([n.tagId, n.relPath]));
+      applyTagVars(card, n.tagColor);
+      const cover = node(card, 'div', '', 'obs-digest-cover');
+      const badge = node(cover, 'span', '', 'obs-digest-tag');
+      node(badge, 'span', '', 'tag-dot');
+      node(badge, 'span', n.tagName, 'chip-name');
+      if (tag.obsidianPath) node(cover, 'small', tag.obsidianSynced ? 'Obsidian' : '路径离线', 'sync-badge').title = tag.obsidianPath;
+      const body = node(card, 'div', '', 'obs-digest-body');
+      node(body, 'h2', n.title, 'obs-digest-title');
+      node(body, 'p', n.snippet || '暂无正文，点开写下你的想法…', 'obs-digest-excerpt');
+      const foot = node(body, 'div', '', 'obs-digest-foot');
+      node(foot, 'span', new Date(n.updatedAt).toLocaleDateString('zh-CN'));
+      node(foot, 'span', '打开 →');
     }
   }
+  input.oninput = () => { notesUi.query = input.value; drawCards(); };
+  input.onkeydown = e => {
+    if (e.key === 'Enter' && !e.isComposing && cards.length) openNoteByRef(cards[0].tagId, cards[0].relPath);
+  };
+  drawCards();
+  shelf.scrollTop = notesUi.shelfTop;
+  shelf.onscroll = () => { notesUi.shelfTop = shelf.scrollTop; };
+}
 
-  // 右侧大纲与底部统计联动刷新器
+// 镜像脱离文档流。只在折行数改变时写入可见控件，保留真实选区、撤销栈和滚动位置。
+function noteMeasurements(ws, canvas) {
+  const mirror = node(ws, 'div', '', 'note-mirror');
+  mirror.setAttribute('aria-hidden', 'true');
+  function fit(ta, follow = false) {
+    const rect = ta.getBoundingClientRect();
+    if (!rect.width) return;
+    const style = window.getComputedStyle?.(ta);
+    if (style) {
+      mirror.style.font = style.font;
+      mirror.style.letterSpacing = style.letterSpacing;
+    }
+    mirror.style.width = `${rect.width}px`;
+    mirror.textContent = ta.value + '\u200b';
+    const bounds = mirror.getBoundingClientRect();
+    const height = `${bounds.height}px`;
+    if (ta.style.height !== height) ta.style.height = height;
+    if (ta.scrollTop) ta.scrollTop = 0;
+    if (!follow || document.activeElement !== ta || !mirror.firstChild) return;
+    // 仅在光标将离开可见区域或被底部翻篇条遮住时，做最小幅度跟随。
+    const range = document.createRange();
+    range.setStart(mirror.firstChild, ta.selectionEnd);
+    range.collapse(true);
+    const caret = range.getBoundingClientRect();
+    if (!caret.height) return;
+    const view = canvas.getBoundingClientRect();
+    const top = rect.top + caret.top - bounds.top;
+    const bottom = top + caret.height;
+    if (top < view.top + 8) canvas.scrollTop += top - view.top - 8;
+    else if (bottom > view.bottom - 76) canvas.scrollTop += bottom - view.bottom + 76;
+  }
+  function refit() {
+    for (const ta of ws.querySelectorAll('textarea')) fit(ta);
+  }
+  return { fit, refit };
+}
+
+// 用点击点之前的可见文本定位长段落，Markdown 标记和别名用最近的文本片段校准。
+function blockClickOffset(e, rendered, raw) {
+  if (!e || !document.createRange) return raw.length;
+  const hit = document.caretPositionFromPoint?.(e.clientX, e.clientY);
+  const range = document.createRange();
+  if (hit) range.setStart(hit.offsetNode, hit.offset);
+  else {
+    const old = document.caretRangeFromPoint?.(e.clientX, e.clientY);
+    if (!old) return raw.length;
+    range.setStart(old.startContainer, old.startOffset);
+  }
+  if (!rendered.contains(range.startContainer)) return raw.length;
+  const before = document.createRange();
+  before.selectNodeContents(rendered);
+  before.setEnd(range.startContainer, range.startOffset);
+  const pos = before.toString().length;
+  const text = rendered.textContent;
+  if (raw === text) return pos;
+  const part = text.slice(pos, pos + 12);
+  const match = part && raw.indexOf(part, Math.max(0, pos - 1));
+  return part && match >= 0 ? match : Math.min(raw.length, pos);
+}
+
+function renderNotesWorkspace(root) {
+  const ws = node(root, 'div', '', 'obs-workspace');
+  const tags = state.noteTree?.tags || [];
+  if (!notesUi.currentNote) return renderShelf(ws, tags);
+  const cur = notesUi.currentNote;
+  const tag = tags.find(t => t.id === cur.tagId);
+  if (!tag) return;
+  applyTagVars(ws, tag.color);
+  ws.classList.add('note-reader');
+  const topbar = node(ws, 'div', '', 'obs-topbar');
+  // 在排版与大纲面板操作时保留原编辑控件、光标和撤销栈。
+  topbar.onmousedown = e => {
+    if (document.activeElement?.tagName === 'TEXTAREA' && e.target.closest('button')) e.preventDefault();
+  };
+  button(topbar, '← 返回刊物', backToShelf, 'obs-icon-btn');
+  const status = node(topbar, 'span', notesUi.saveStatus);
+  status.id = 'obs-save-indicator';
+  status.setAttribute('role', 'status');
+  button(topbar, '快速跳转', openQuickSwitcherModal, 'obs-icon-btn jump-note').title = '快速跳转 (Ctrl+K / Ctrl+P)';
+  const seg = node(topbar, 'div', '', 'mode-seg');
+
+  const canvas = node(ws, 'div', '', 'obs-canvas-scroll');
+  const doc = node(canvas, 'article', '', 'obs-doc');
+  const hero = node(doc, 'div', '', 'obs-doc-hero');
+  const props = node(hero, 'div', '', 'obs-props');
+  const selector = button(props, '', b => noteMenu(b, [
+    ...tags.map(t => ({
+      label: t.name, dotColor: getColorInfo(t.color).hex, active: t.id === cur.tagId,
+      hint: t.id === cur.tagId ? '当前标签' : (t.obsidianSynced ? '移入 Obsidian' : '移入此分类'),
+      onClick: () => t.id !== cur.tagId && moveNoteToTarget(cur, t.id),
+    })),
+    '---', { label: '＋ 新建标签', onClick: () => openTagEditModal() },
+  ]), 'obs-tag-pill');
+  selector.title = '切换唯一标签并移动 .md 文件';
+  node(selector, 'span', '', 'tag-dot');
+  node(selector, 'span', tag.name, 'chip-name');
+  node(selector, 'span', '▾');
+  const sync = button(props, tag.obsidianSynced ? '已直连 Obsidian · 设置' :
+    tag.obsidianMissing ? '路径离线 · 同步设置' : '本地保存 · 绑定 Obsidian', () => openTagObsidianSyncModal(tag), 'sync-link');
+  sync.title = tag.obsidianPath || tag.activeRoot;
+
+  const title = node(hero, 'textarea', '', 'obs-inline-title');
+  title.id = 'obs-inline-title';
+  title.rows = 1;
+  title.placeholder = '无标题笔记';
+  title.setAttribute('aria-label', '笔记标题');
+  title.value = notesUi.titleDraft;
+  const meta = node(hero, 'div', '', 'note-meta');
+  const file = node(meta, 'span', '', 'note-file');
+  const stats = node(meta, 'span');
+  const body = node(doc, 'div', '', 'obs-doc-body');
+  const { fit, refit } = noteMeasurements(ws, canvas);
   const aside = node(ws, 'aside', '', 'obs-aside');
-  const statusBar = node(mainPane, 'div', '', 'obs-statusbar');
-  const statusLeft = node(statusBar, 'span', '');
-  const statusRight = node(statusBar, 'span', '');
+  aside.hidden = true;
+  const outline = node(aside, 'div', '', 'obs-aside-sec');
+  const links = node(aside, 'div', '', 'obs-aside-sec');
+  let lastHeadings = '';
+  let editor;
+
+  function syncTitle() {
+    if (title.value !== cur.title) title.value = cur.title;
+    fit(title);
+    file.textContent = new Date(cur.updatedAt).toLocaleDateString('zh-CN') + (cur.folder ? ` · ${cur.folder}` : '');
+    file.title = cur.filepath;
+    const backlinks = getAllFlatNotes().filter(n => !sameNote(n, cur) &&
+      n.wikilinks?.some(w => [cur.title, cur.relPath.replace(/\.md$/i, '')].some(s => s.toLowerCase() === w.toLowerCase())));
+    links.replaceChildren();
+    node(links, 'div', `反向链接 (${backlinks.length})`, 'obs-aside-head');
+    if (!backlinks.length) node(links, 'small', `在其他笔记中输入 [[${cur.title}]] 即可关联。`);
+    for (const n of backlinks) {
+      const b = button(links, '', () => openNoteByRef(n.tagId, n.relPath), 'backlink-card');
+      applyTagVars(b, n.tagColor);
+      node(b, 'span', '', 'tag-dot');
+      node(b, 'strong', n.title);
+      if (n.snippet) node(b, 'small', n.snippet);
+    }
+  }
 
   function updateStatsAndOutline() {
-    const raw = cur.body || '';
-    const chars = raw.replace(/\s/g, '').length;
-    const lines = raw ? raw.split('\n').length : 0;
-    const todosAll = (raw.match(/^\s*[-*+]\s+\[[ xX]\]\s+/gm) || []).length;
-    const todosDone = (raw.match(/^\s*[-*+]\s+\[[xX]\]\s+/gm) || []).length;
-
-    const allNotes = getAllFlatNotes();
-    const backlinks = allNotes.filter((n) => !(n.tagId === cur.tagId && n.relPath === cur.relPath)
-      && (n.wikilinks || []).some((w) => w.toLowerCase() === cur.title.toLowerCase()));
-
-    statusLeft.textContent = `${curTag?.name || ''} / ${cur.relPath}` + (curTag?.obsidianSynced ? ' · Obsidian 实时直连' : '');
-    statusRight.textContent = [
-      backlinks.length ? `反向链接 ${backlinks.length}` : '',
-      todosAll ? `待办 ${todosDone}/${todosAll}` : '',
-      `${chars} 字 · ${lines} 行`,
-    ].filter(Boolean).join(' · ');
-
-    if (notesUi.hideRight) return;
-    aside.replaceChildren();
-
-    const outSec = node(aside, 'div', '', 'obs-aside-sec');
-    node(outSec, 'div', '文档大纲 (OUTLINE)', 'obs-aside-head');
-    const headings = window.ZianMarkdown?.extractHeadings ? window.ZianMarkdown.extractHeadings(raw) : [];
-    if (!headings.length) {
-      node(outSec, 'small', '使用 # 标题 自动生成章节目录');
-    } else {
-      for (const h of headings) {
-        const hb = node(outSec, 'button', h.text, 'outline-item');
-        hb.type = 'button';
-        hb.style.paddingLeft = `${6 + (h.level - 1) * 11}px`;
-        hb.onclick = () => {
-          if (notesUi.mode === 'live') {
-            notesUi.activeBlockIdx = h.blockIndex;
-            notesUi.focusCursor = 'end';
-            render();
-          }
-        };
-      }
-    }
-
-    const blSec = node(aside, 'div', '', 'obs-aside-sec');
-    node(blSec, 'div', `反向链接 (${backlinks.length})`, 'obs-aside-head');
-    if (!backlinks.length) {
-      node(blSec, 'small', `在其他笔记中输入 [[${cur.title}]] 即可建立双向关联`);
-    } else {
-      for (const bl of backlinks) {
-        const card = node(blSec, 'div', '', 'backlink-card');
-        const head = node(card, 'div', '', 'line');
-        const dot = node(head, 'span', '', 'tag-dot');
-        dot.style.background = getColorInfo(bl.tagColor).hex;
-        node(head, 'strong', bl.title);
-        if (bl.snippet) node(card, 'small', bl.snippet);
-        card.onclick = () => openNoteByRef(bl.tagId, bl.relPath);
-      }
-    }
-  }
-
-  const docBody = node(doc, 'div', '', 'obs-doc-body');
-
-  // C) 正文编辑区：1. 实时预览 (Live Preview) / 2. 源码模式 (Source) / 3. 阅读视图 (Preview)
-  if (notesUi.mode === 'preview') {
-    const readBox = node(docBody, 'div', '', 'md-render editorial-read');
-    readBox.innerHTML = cur.body?.trim() ? mdHtml(cur.body) : '<p class="sub">暂无正文内容，按 Ctrl+E 切换到实时预览开始撰写。</p>';
-    bindRenderedMarkdownInteractions(readBox, (lineIdx) => {
-      const srcLines = (cur.body || '').split('\n');
-      if (Number.isFinite(lineIdx) && srcLines[lineIdx] && /\[[ xX]\]/.test(srcLines[lineIdx])) {
-        srcLines[lineIdx] = srcLines[lineIdx].replace(/\[([ xX])\]/, (_, c) => (c === ' ' ? '[x]' : '[ ]'));
-        cur.body = srcLines.join('\n');
-        scheduleNoteSave();
-        render();
-      }
+    const raw = cur.body;
+    const tasks = raw.replace(/```[\s\S]*?```/g, '').match(/^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+/gm) || [];
+    const text = `${raw.replace(/\s/g, '').length} 字 · ${raw ? raw.split('\n').length : 0} 行` +
+      (tasks.length ? ` · 待办 ${tasks.filter(s => /\[x\]/i.test(s)).length}/${tasks.length}` : '');
+    if (stats.textContent !== text) stats.textContent = text;
+    if (aside.hidden) return;
+    const headings = window.ZianMarkdown.extractHeadings(raw);
+    const signature = JSON.stringify(headings);
+    if (lastHeadings === signature) return;
+    lastHeadings = signature;
+    outline.replaceChildren();
+    node(outline, 'div', '文档大纲', 'obs-aside-head');
+    if (!headings.length) node(outline, 'small', '使用 # 标题自动生成章节目录');
+    headings.forEach((h, index) => {
+      const b = button(outline, h.text, () => {
+        editor.jump(h, index);
+        if (window.innerWidth < 960) toggleOutline();
+      }, 'outline-item');
+      b.style.paddingLeft = `${6 + (h.level - 1) * 11}px`;
     });
-  } else if (notesUi.mode === 'source') {
-    const ta = node(docBody, 'textarea', '', 'obs-source-textarea');
-    ta.placeholder = '输入 Markdown 正文（支持 [[双链]]、行首 / 斜杠命令、- [ ] 待办、> [!IDEA] Callout）…';
-    ta.value = cur.body || '';
-    const autoHeight = () => {
-      if (ta.scrollHeight) ta.style.height = `${Math.max(460, ta.scrollHeight)}px`;
-    };
-    const syncSource = () => {
-      cur.body = ta.value;
-      autoHeight();
-      scheduleNoteSave();
-      updateStatsAndOutline();
-    };
-    ta.oninput = () => {
-      syncSource();
-      checkEditorSuggest(ta, syncSource);
-    };
-    ta.onkeydown = (e) => handleCommonMarkdownKeys(e, ta, syncSource);
-    setTimeout(autoHeight, 0);
-  } else {
-    // 默认：类 Obsidian Live Preview 逐块原地展开编辑器
-    const lpWrap = node(docBody, 'div', '', 'lp-container');
-    let blocks = window.ZianMarkdown?.splitBlocks
-      ? window.ZianMarkdown.splitBlocks(cur.body || '')
-      : [{ raw: cur.body || '', kind: 'paragraph', startLine: 0 }];
-
-    const syncBlocksToNote = () => {
-      cur.body = blocks.map((b) => b.raw).join('\n\n');
-      scheduleNoteSave();
-      updateStatsAndOutline();
-    };
-
-    const drawLiveBlocks = () => {
-      lpWrap.replaceChildren();
-      blocks.forEach((blk, idx) => {
-        const isEditing = notesUi.activeBlockIdx === idx;
-        const bRow = node(lpWrap, 'div', '', 'lp-block' + (isEditing ? ' is-editing' : ''));
-
-        if (isEditing) {
-          const ta = node(bRow, 'textarea', '', 'lp-textarea');
-          ta.value = blk.raw;
-          ta.placeholder = idx === 0 && blocks.length === 1
-            ? '直接开始写作，输入 / 唤起命令菜单，输入 [[ 插入笔记双链…'
-            : '';
-
-          const applyHeadingStyle = () => {
-            ta.classList.toggle('lp-h1', /^#\s+/.test(ta.value));
-            ta.classList.toggle('lp-h2', /^##\s+/.test(ta.value));
-            ta.classList.toggle('lp-h3', /^###\s+/.test(ta.value));
-            ta.classList.toggle('lp-mono', /^`{3,}|^\s*\|/.test(ta.value));
-            ta.rows = Math.max(1, ta.value.split('\n').length);
-            if (ta.scrollHeight) ta.style.height = `${ta.scrollHeight}px`;
-          };
-
-          const onBlockMutate = () => {
-            blk.raw = ta.value;
-            applyHeadingStyle();
-            syncBlocksToNote();
-          };
-
-          ta.oninput = () => {
-            onBlockMutate();
-            checkEditorSuggest(ta, onBlockMutate);
-          };
-
-          ta.onkeydown = (e) => {
-            if (e.isComposing) return;
-
-            // Escape 收起当前块预览
-            if (e.key === 'Escape') {
-              if (activeFloatingMenu) { closeFloatingMenu(); return; }
-              e.preventDefault();
-              closeFloatingMenu();
-              blocks = window.ZianMarkdown.splitBlocks(blocks.map((b) => b.raw).join('\n\n'));
-              notesUi.activeBlockIdx = -1;
-              drawLiveBlocks();
-              return;
-            }
-
-            // 首行按 ArrowUp 跳到上一块末尾
-            if (e.key === 'ArrowUp' && !activeFloatingMenu && ta.selectionStart === ta.selectionEnd) {
-              const beforeCaret = ta.value.slice(0, ta.selectionStart);
-              if (!beforeCaret.includes('\n')) {
-                e.preventDefault();
-                if (idx > 0) {
-                  notesUi.activeBlockIdx = idx - 1;
-                  notesUi.focusCursor = 'end';
-                  drawLiveBlocks();
-                } else {
-                  notesUi.activeBlockIdx = -1;
-                  drawLiveBlocks();
-                  titleInput.focus();
-                }
-                return;
-              }
-            }
-
-            // 末行按 ArrowDown 跳到下一块开头
-            if (e.key === 'ArrowDown' && !activeFloatingMenu && ta.selectionStart === ta.selectionEnd) {
-              const afterCaret = ta.value.slice(ta.selectionStart);
-              if (!afterCaret.includes('\n') && idx < blocks.length - 1) {
-                e.preventDefault();
-                notesUi.activeBlockIdx = idx + 1;
-                notesUi.focusCursor = 'start';
-                drawLiveBlocks();
-                return;
-              }
-            }
-
-            // 块开头按 Backspace 与上一块无缝合并
-            if (e.key === 'Backspace' && ta.selectionStart === 0 && ta.selectionEnd === 0 && idx > 0) {
-              e.preventDefault();
-              const prevRaw = blocks[idx - 1].raw;
-              const joinOffset = prevRaw.length + (prevRaw && ta.value ? 1 : 0);
-              blocks[idx - 1].raw = prevRaw && ta.value ? `${prevRaw}\n${ta.value}` : (prevRaw + ta.value);
-              blocks.splice(idx, 1);
-              syncBlocksToNote();
-              notesUi.activeBlockIdx = idx - 1;
-              notesUi.focusCursor = joinOffset;
-              drawLiveBlocks();
-              return;
-            }
-
-            // Enter 智能分块与列表/引用/代码块续写
-            if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-              const isCodeFence = /^\s*`{3,}/.test(ta.value);
-              if (isCodeFence) {
-                // 代码块内正常换行；若已在闭合 ``` 之后回车则新建下一块
-                const trimmed = ta.value.trimEnd();
-                const fenceCount = (trimmed.match(/^\s*`{3,}/gm) || []).length;
-                if (fenceCount >= 2 && ta.selectionStart === ta.value.length) {
-                  e.preventDefault();
-                  blocks.splice(idx + 1, 0, { raw: '', kind: 'paragraph', startLine: 0 });
-                  syncBlocksToNote();
-                  notesUi.activeBlockIdx = idx + 1;
-                  notesUi.focusCursor = 'start';
-                  drawLiveBlocks();
-                  return;
-                }
-                return;
-              }
-
-              const pos = ta.selectionStart;
-              const lineStart = ta.value.lastIndexOf('\n', pos - 1) + 1;
-              const curLine = ta.value.slice(lineStart, pos);
-
-              // 引用块 / Callout 内回车自动续写 > ，空 > 行回车退出引用块
-              if (/^\s*>\s?/.test(curLine)) {
-                e.preventDefault();
-                if (/^\s*>\s*$/.test(curLine)) {
-                  ta.setRangeText('', lineStart, pos, 'end');
-                  blk.raw = ta.value.replace(/\n+$/, '');
-                  blocks.splice(idx + 1, 0, { raw: '', kind: 'paragraph', startLine: 0 });
-                  syncBlocksToNote();
-                  notesUi.activeBlockIdx = idx + 1;
-                  notesUi.focusCursor = 'start';
-                  drawLiveBlocks();
-                } else {
-                  ta.setRangeText('\n> ', pos, ta.selectionEnd, 'end');
-                  onBlockMutate();
-                }
-                return;
-              }
-
-              // 列表与待办项回车续写，空列表项回车退出列表并新建普通段落块
-              const taskM = curLine.match(/^(\s*[-*+]\s+)\[[ xX]\]\s*(.*)$/);
-              const ulM = !taskM && curLine.match(/^(\s*[-*+]\s+)(.*)$/);
-              const olM = curLine.match(/^(\s*)(\d+)([.)]\s+)(.*)$/);
-              if (taskM || ulM || olM) {
-                e.preventDefault();
-                const contentPart = taskM ? taskM[2] : (ulM ? ulM[2] : olM[4]);
-                if (!contentPart.trim()) {
-                  ta.setRangeText('', lineStart, pos, 'end');
-                  blk.raw = ta.value.replace(/\n+$/, '');
-                  if (!blk.raw.trim()) {
-                    blk.raw = '';
-                    blk.kind = 'paragraph';
-                    onBlockMutate();
-                  } else {
-                    blocks.splice(idx + 1, 0, { raw: '', kind: 'paragraph', startLine: 0 });
-                    syncBlocksToNote();
-                    notesUi.activeBlockIdx = idx + 1;
-                    notesUi.focusCursor = 'start';
-                    drawLiveBlocks();
-                  }
-                } else {
-                  const nextPrefix = taskM
-                    ? `\n${taskM[1]}[ ] `
-                    : ulM
-                      ? `\n${ulM[1]}`
-                      : `\n${olM[1]}${Number(olM[2]) + 1}${olM[3]}`;
-                  ta.setRangeText(nextPrefix, pos, ta.selectionEnd, 'end');
-                  onBlockMutate();
-                }
-                return;
-              }
-
-              // 表格块内按回车自动补下一行单元格
-              if (/^\s*\|/.test(curLine)) {
-                const pipeCount = (curLine.match(/\|/g) || []).length;
-                if (pipeCount >= 2) {
-                  e.preventDefault();
-                  if (/^\s*\|(\s*\|)+\s*$/.test(curLine)) {
-                    ta.setRangeText('', lineStart, pos, 'end');
-                    blk.raw = ta.value.replace(/\n+$/, '');
-                    blocks.splice(idx + 1, 0, { raw: '', kind: 'paragraph', startLine: 0 });
-                    syncBlocksToNote();
-                    notesUi.activeBlockIdx = idx + 1;
-                    notesUi.focusCursor = 'start';
-                    drawLiveBlocks();
-                  } else {
-                    const emptyRow = '\n|' + Array(pipeCount - 1).fill('  ').join('|') + '|';
-                    ta.setRangeText(emptyRow, pos, ta.selectionEnd, 'end');
-                    ta.selectionStart = ta.selectionEnd = pos + 3;
-                    onBlockMutate();
-                  }
-                  return;
-                }
-              }
-
-              // 普通段落 / 标题按回车：在光标处拆分成上下两个独立块，光标自然落入新块
-              e.preventDefault();
-              closeFloatingMenu();
-              const beforeText = ta.value.slice(0, pos);
-              const afterText = ta.value.slice(ta.selectionEnd);
-              blk.raw = beforeText;
-              blocks.splice(idx + 1, 0, { raw: afterText, kind: 'paragraph', startLine: 0 });
-              syncBlocksToNote();
-              notesUi.activeBlockIdx = idx + 1;
-              notesUi.focusCursor = 'start';
-              drawLiveBlocks();
-              return;
-            }
-
-            handleCommonMarkdownKeys(e, ta, onBlockMutate);
-          };
-
-          ta.onblur = () => {
-            setTimeout(() => {
-              if (activeFloatingMenu) return;
-              if (notesUi.activeBlockIdx === idx) {
-                const joined = blocks.map((b) => b.raw).join('\n\n');
-                blocks = window.ZianMarkdown.splitBlocks(joined);
-                notesUi.activeBlockIdx = -1;
-                drawLiveBlocks();
-              }
-            }, 130);
-          };
-
-          applyHeadingStyle();
-          setTimeout(() => {
-            applyHeadingStyle();
-            ta.focus();
-            if (typeof notesUi.focusCursor === 'number') {
-              const p = Math.min(notesUi.focusCursor, ta.value.length);
-              ta.selectionStart = ta.selectionEnd = p;
-            } else if (notesUi.focusCursor === 'start') {
-              ta.selectionStart = ta.selectionEnd = 0;
-            } else {
-              ta.selectionStart = ta.selectionEnd = ta.value.length;
-            }
-            notesUi.focusCursor = null;
-          }, 0);
-        } else {
-          // 非焦点块：渲染为原生 Obsidian 视觉排版
-          const rendered = node(bRow, 'div', '', 'lp-block-render md-render');
-          rendered.innerHTML = blk.raw.trim()
-            ? mdHtml(blk.raw)
-            : '<p class="sub" style="margin:4px 0;opacity:0.65">点击输入正文（支持 / 命令与 [[双链]]）…</p>';
-
-          bindRenderedMarkdownInteractions(rendered, (_lineAttr, taskIdx) => {
-            let hit = -1;
-            blk.raw = blk.raw.replace(/^(\s*[-*+]\s+)\[([ xX])\]/gm, (m, pre, c) => {
-              hit += 1;
-              if (hit !== taskIdx) return m;
-              return `${pre}[${c === ' ' ? 'x' : ' '}]`;
-            });
-            syncBlocksToNote();
-            drawLiveBlocks();
-          });
-
-          bRow.onclick = () => {
-            notesUi.activeBlockIdx = idx;
-            notesUi.focusCursor = 'end';
-            drawLiveBlocks();
-          };
-        }
-      });
-
-      // 底部留白点击区：像 Obsidian 一样点击页面下方空白即可接着末尾继续写
-      const tailZone = node(lpWrap, 'div', '', 'lp-tail-zone');
-      tailZone.onclick = () => {
-        const lastIdx = blocks.length - 1;
-        if (!blocks[lastIdx].raw.trim()) {
-          notesUi.activeBlockIdx = lastIdx;
-        } else {
-          blocks.push({ raw: '', kind: 'paragraph', startLine: 0 });
-          notesUi.activeBlockIdx = blocks.length - 1;
-        }
-        notesUi.focusCursor = 'end';
-        drawLiveBlocks();
-      };
-    };
-
-    drawLiveBlocks();
   }
 
+  function changed() {
+    scheduleNoteSave();
+    updateStatsAndOutline();
+  }
+
+  function focusBody() { editor.focus?.(); }
+  function rename() {
+    if (notesUi.mode === 'preview') switchMode('live');
+    title.focus({ preventScroll: true });
+    title.select();
+    canvas.scrollTop = 0;
+  }
+  title.oninput = () => {
+    notesUi.titleDraft = title.value;
+    fit(title, true);
+    noteStatus(title.value === cur.title && !notesUi.dirty ? '已自动保存' : '标题编辑中…');
+  };
+  title.onblur = () => {
+    if (notesUi.titleDraft !== cur.title) flushNoteSave().catch(noteError);
+  };
+  title.onkeydown = async e => {
+    if (e.isComposing || title.readOnly) return;
+    if (e.key === 'Escape') {
+      notesUi.titleDraft = cur.title;
+      notesUi.renamePending = false;
+      syncTitle();
+      el('error').textContent = '';
+      if (!notesUi.dirty) noteStatus('已自动保存');
+      flushNoteSave().catch(noteError);
+      return;
+    }
+    if (e.key === 'Enter' || (e.key === 'ArrowDown' && title.selectionStart === title.value.length)) {
+      e.preventDefault();
+      try {
+        await flushNoteSave();
+        if (notesUi.currentNote === cur && document.activeElement === title) focusBody();
+      } catch { /* 保存失败时保留选区与原始输入 */ }
+    }
+  };
+
+  const modes = [['live', '实时预览'], ['source', '源码'], ['preview', '阅读']];
+  const controls = modes.map(([key, label]) => {
+    const b = button(seg, label, () => switchMode(key));
+    b.title = label + ' (Ctrl+E)';
+    return b;
+  });
+  function switchMode(mode) {
+    if (editor && mode === notesUi.mode) return;
+    closeFloatingMenu();
+    const top = canvas.scrollTop;
+    notesUi.mode = mode;
+    title.readOnly = mode === 'preview';
+    controls.forEach((b, i) => {
+      b.classList.toggle('active', modes[i][0] === mode);
+      b.setAttribute('aria-pressed', String(modes[i][0] === mode));
+    });
+    body.replaceChildren();
+    editor = renderNoteBody(body, cur, canvas, fit, changed, title);
+    canvas.scrollTop = top;
+  }
+
+  const prefs = node(topbar, 'div', '', 'ed-prefs-pop');
+  prefs.hidden = true;
+  const aa = button(topbar, 'Aa', () => {
+    prefs.hidden = !prefs.hidden;
+    aa.setAttribute('aria-expanded', String(!prefs.hidden));
+  }, 'obs-icon-btn');
+  aa.title = '阅读纸色、字体与字号';
+  function toggleOutline() {
+    aside.hidden = !aside.hidden;
+    outlineBtn.setAttribute('aria-expanded', String(!aside.hidden));
+    updateStatsAndOutline();
+  }
+  const outlineBtn = button(topbar, '大纲', toggleOutline, 'obs-icon-btn');
+  const more = button(topbar, '⋯', b => noteMenu(b, [
+    { label: '重命名笔记', hint: 'F2', onClick: rename },
+    { label: '在 Obsidian 中打开', onClick: () => window.open?.('obsidian://open?path=' + encodeURIComponent(cur.filepath)) },
+    { label: '在资源管理器中定位', onClick: () => action({ action: 'openNotePath', targetPath: cur.filepath }, false) },
+    { label: '移动到文件夹', onClick: () => noteMenu(b, [
+      { label: '标签根目录', onClick: () => moveNoteToTarget(cur, tag.id) },
+      ...folderPaths(tag).map(f => ({ label: f.relPath, onClick: () => moveNoteToTarget(cur, tag.id, f.relPath) })),
+    ]) },
+    '---', { label: '移入 .trash 回收站', danger: true, onClick: () => deleteEntry(cur.tagId, cur) },
+  ]), 'obs-icon-btn note-more');
+  more.setAttribute('aria-label', '更多笔记操作');
+  function closePrefs() {
+    prefs.hidden = true;
+    aa.setAttribute('aria-expanded', 'false');
+  }
+  ws.onpointerdown = e => {
+    if (!prefs.contains(e.target) && !aa.contains(e.target)) closePrefs();
+  };
+  function applyPrefs() {
+    ws.dataset.edTheme = notesUi.edTheme;
+    ws.dataset.edFont = notesUi.edFont;
+    ws.style.setProperty('--ed-font-size', `${notesUi.edFontSize}px`);
+    refit();
+  }
+  function pick(label, key, storage, options) {
+    const row = node(prefs, 'div', '', 'ed-prefs-row');
+    node(row, 'span', label);
+    const buttons = node(row, 'div', '', 'ed-seg');
+    for (const [value, name] of options) {
+      button(buttons, name, b => {
+        notesUi[key] = value;
+        try { localStorage.setItem(storage, value); } catch {}
+        for (const item of buttons.children) item.classList.toggle('active', item === b);
+        applyPrefs();
+      }, notesUi[key] === value ? 'active' : '');
+    }
+  }
+  pick('纸色', 'edTheme', 'zian-ed-theme', [['paper', '暖纸'], ['pure', '清爽'], ['night', '夜读']]);
+  pick('字体', 'edFont', 'zian-ed-font', [['serif', '宋体'], ['kai', '文楷'], ['sans', '黑体']]);
+  const sizeRow = node(prefs, 'div', '', 'ed-prefs-row');
+  node(sizeRow, 'span', '字号');
+  const size = node(sizeRow, 'div', '', 'ed-seg');
+  function resize(delta) {
+    notesUi.edFontSize = Math.max(14, Math.min(22, notesUi.edFontSize + delta));
+    sizeText.textContent = notesUi.edFontSize + 'px';
+    try { localStorage.setItem('zian-ed-font-size', String(notesUi.edFontSize)); } catch {}
+    applyPrefs();
+  }
+  button(size, 'A−', () => resize(-1));
+  const sizeText = node(size, 'span', notesUi.edFontSize + 'px');
+  button(size, 'A+', () => resize(1));
+
+  const order = notesUi.order;
+  const index = order.findIndex(n => sameNote(n, cur));
+  const dock = node(ws, 'div', '', 'reader-dock');
+  function turn(step) {
+    const next = order[(index + step + order.length) % order.length];
+    return openNoteByRef(next.tagId, next.relPath);
+  }
+  button(dock, '← 上一篇', () => turn(-1)).disabled = order.length < 2;
+  node(dock, 'span', `${index + 1} / ${order.length}`);
+  button(dock, '下一篇 →', () => turn(1)).disabled = order.length < 2;
+
+  notesUi.reader = { syncTitle, rename, focusBody, switchMode, closePrefs, refit };
+  applyPrefs();
+  syncTitle();
+  switchMode(notesUi.mode);
   updateStatsAndOutline();
+}
+
+function renderNoteBody(body, cur, canvas, fit, changed, title) {
+  function bindTasks(rendered, read, write) {
+    bindRenderedMarkdownInteractions(rendered, (line, _, box) => {
+      const rows = read().split('\n');
+      if (!/^\s*[-*+]\s+\[[ xX]\]\s/.test(rows[line])) return;
+      const done = /^\s*[-*+]\s+\[ \]/.test(rows[line]);
+      rows[line] = rows[line].replace(/\[[ xX]\]/, done ? '[x]' : '[ ]');
+      box.textContent = done ? '☑' : '☐';
+      box.classList.toggle('is-done', done);
+      box.parentNode.classList.toggle('is-done', done);
+      write(rows.join('\n'));
+    });
+  }
+
+  if (notesUi.mode === 'preview') {
+    const read = node(body, 'div', '', 'md-render editorial-read');
+    read.innerHTML = cur.body.trim() ? mdHtml(cur.body) : '<p class="sub">暂无正文，按 Ctrl+E 开始撰写。</p>';
+    bindTasks(read, () => cur.body, text => { cur.body = text; changed(); });
+    return { jump: (_, index) => read.querySelectorAll('.md-h')[index]?.scrollIntoView({ block: 'start' }) };
+  }
+
+  function focusAt(ta, pos) {
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(pos, pos);
+    fit(ta, true);
+  }
+  function bindInput(ta, mutate) {
+    ta.oninput = e => {
+      mutate();
+      if (!e?.isComposing) checkEditorSuggest(ta, mutate);
+    };
+    ta.onkeyup = e => {
+      if (['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) fit(ta, true);
+    };
+  }
+  if (notesUi.mode === 'source') {
+    const ta = node(body, 'textarea', '', 'obs-source-textarea');
+    ta.placeholder = '输入 Markdown 正文，支持 [[双链]]、行首 / 命令和待办…';
+    ta.value = cur.body;
+    const mutate = () => {
+      cur.body = ta.value;
+      fit(ta, true);
+      changed();
+    };
+    bindInput(ta, mutate);
+    ta.onkeydown = e => handleCommonMarkdownKeys(e, ta, mutate);
+    fit(ta);
+    return {
+      focus: () => focusAt(ta, 0),
+      jump: h => focusAt(ta, cur.body.split('\n').slice(0, h.line).reduce((n, s) => n + s.length + 1, 0)),
+    };
+  }
+
+  const wrap = node(body, 'div', '', 'lp-container');
+  const tail = node(wrap, 'div', '', 'lp-tail-zone');
+  // 保留原始块间空白，编辑某一段不应顺带改写其他 Markdown 段落。
+  function parse(text) {
+    const parts = window.ZianMarkdown.splitBlocks(text);
+    let end = 0;
+    for (const block of parts) {
+      const start = text.indexOf(block.raw, end);
+      block.gap = text.slice(end, start);
+      end = start + block.raw.length;
+    }
+    return { parts, rest: text.slice(end) };
+  }
+  const { parts: blocks, rest: trailing } = parse(cur.body);
+  let active = null;
+
+  function sync() {
+    cur.body = blocks.map(b => b.gap + b.raw).join('') + trailing;
+    changed();
+  }
+  function paint(b) {
+    b.row.classList.remove('is-editing');
+    b.row.replaceChildren();
+    const rendered = node(b.row, 'div', '', 'lp-block-render md-render');
+    rendered.innerHTML = b.raw.trim() ? mdHtml(b.raw) : '<p class="sub">点击输入正文，支持 / 命令与 [[双链]]</p>';
+    bindTasks(rendered, () => b.raw, text => { b.raw = text; sync(); });
+    b.row.onclick = e => {
+      if (window.getSelection?.()?.type === 'Range') return;
+      edit(b, blockClickOffset(e, rendered, b.raw));
+    };
+  }
+  function mount(b, before = tail) {
+    b.row = document.createElement('div');
+    b.row.className = 'lp-block';
+    wrap.insertBefore(b.row, before);
+    paint(b);
+  }
+  function collapse() {
+    if (!active) return;
+    const old = active;
+    active = null;
+    // 粘贴整篇 Markdown 时，失焦只拆分本次编辑的块，避免重新创建其他段落。
+    if (old.raw.includes('\n')) {
+      const { parts, rest } = parse(old.raw);
+      if (parts.length > 1) {
+        const index = blocks.indexOf(old);
+        const before = blocks[index + 1]?.row;
+        const first = parts.shift();
+        old.gap += first.gap;
+        old.raw = first.raw;
+        parts.at(-1).raw += rest;
+        blocks.splice(index + 1, 0, ...parts);
+        for (const part of parts) mount(part, before);
+      }
+    }
+    paint(old);
+  }
+  function edit(b, pos) {
+    if (active === b) return focusAt(b.row.firstChild, pos);
+    const top = b.row.getBoundingClientRect().top;
+    const scroll = canvas.scrollTop;
+    collapse();
+    active = b;
+    b.row.onclick = null;
+    b.row.classList.add('is-editing');
+    b.row.replaceChildren();
+    const ta = node(b.row, 'textarea', '', 'lp-textarea');
+    ta.rows = 1;
+    ta.value = b.raw;
+    ta.placeholder = '输入正文，支持 / 命令与 [[双链]]';
+    const styleBlock = () => {
+      const level = !ta.value.includes('\n') && ta.value.match(/^(#{1,6})\s+/)?.[1].length;
+      const cls = 'lp-textarea' + (level ? ' lp-h' + level : /^\s*(`{3,}|\|)/.test(ta.value) ? ' lp-mono' : '');
+      if (ta.className !== cls) ta.className = cls;
+    };
+    function mutate() {
+      b.raw = ta.value;
+      styleBlock();
+      fit(ta, true);
+      sync();
+    }
+    function split(left, right = '') {
+      const idx = blocks.indexOf(b);
+      const next = { gap: '\n\n', raw: right };
+      b.raw = left;
+      blocks.splice(idx + 1, 0, next);
+      mount(next, blocks[idx + 2]?.row);
+      collapse();
+      sync();
+      edit(next, 0);
+    }
+    bindInput(ta, mutate);
+    ta.onkeydown = e => {
+      if (e.isComposing) return;
+      const idx = blocks.indexOf(b);
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (activeFloatingMenu) closeFloatingMenu();
+        else collapse();
+        return;
+      }
+      // 自动折行的长段落也必须能用方向键在段内逐行移动。
+      if (start === end && !activeFloatingMenu && !e.shiftKey) {
+        if (e.key === 'ArrowUp' && start === 0) {
+          e.preventDefault();
+          if (idx) edit(blocks[idx - 1], blocks[idx - 1].raw.length);
+          else focusAt(title, title.value.length);
+          return;
+        }
+        if (e.key === 'ArrowDown' && end === ta.value.length && blocks[idx + 1]) {
+          e.preventDefault();
+          edit(blocks[idx + 1], 0);
+          return;
+        }
+        if (e.key === 'Backspace' && !start && idx) {
+          e.preventDefault();
+          const prev = blocks[idx - 1];
+          if (prev.raw && b.raw) prev.raw += '\n';
+          const join = prev.raw.length;
+          prev.raw += b.raw;
+          blocks.splice(idx, 1);
+          active = null;
+          b.row.remove();
+          sync();
+          edit(prev, join);
+          return;
+        }
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        if (/^\s*`{3,}/.test(ta.value)) {
+          if (start === ta.value.length && (ta.value.match(/^\s*`{3,}/gm) || []).length >= 2) {
+            e.preventDefault();
+            split(ta.value);
+          }
+          return;
+        }
+        e.preventDefault();
+        closeFloatingMenu();
+        const lineStart = ta.value.lastIndexOf('\n', start - 1) + 1;
+        const line = ta.value.slice(lineStart, start);
+        const quote = line.match(/^(\s*>\s?)(.*)$/);
+        const task = line.match(/^(\s*[-*+]\s+)\[[ xX]\]\s*(.*)$/);
+        const bullet = line.match(/^(\s*[-*+]\s+)(.*)$/);
+        const ordered = line.match(/^(\s*)(\d+)([.)]\s+)(.*)$/);
+        const pipes = /^\s*\|/.test(line) ? (line.match(/\|/g) || []).length : 0;
+        if (quote || task || bullet || ordered || pipes >= 2) {
+          const empty = pipes >= 2 ? /^\s*\|(\s*\|)+\s*$/.test(line)
+            : !(ordered ? ordered[4] : (quote || task || bullet)[2]).trim();
+          if (empty) {
+            const left = ta.value.slice(0, lineStart).replace(/\n+$/, '');
+            if (left) split(left, ta.value.slice(end));
+            else { ta.setRangeText('', lineStart, end, 'end'); mutate(); }
+          } else {
+            const prefix = quote ? '> ' : task ? task[1] + '[ ] ' : bullet ? bullet[1]
+              : ordered ? ordered[1] + (Number(ordered[2]) + 1) + ordered[3]
+                : '|' + '  |'.repeat(pipes - 1);
+            ta.setRangeText('\n' + prefix, start, end, 'end');
+            if (pipes >= 2) ta.setSelectionRange(start + 3, start + 3);
+            mutate();
+          }
+        } else split(ta.value.slice(0, start), ta.value.slice(end));
+        return;
+      }
+      handleCommonMarkdownKeys(e, ta, mutate);
+    };
+    ta.onblur = () => {
+      setTimeout(() => {
+        if (active === b && b.row.firstChild === ta && ta.isConnected &&
+            document.activeElement !== ta && !el('editor')?.open && !activeFloatingMenu) collapse();
+      }, 0);
+    };
+    styleBlock();
+    fit(ta);
+    const shift = b.row.getBoundingClientRect().top - top + canvas.scrollTop - scroll;
+    canvas.scrollTop = scroll + shift;
+    focusAt(ta, pos);
+  }
+
+  for (const b of blocks) mount(b);
+  tail.onclick = () => {
+    let last = blocks.at(-1);
+    if (last.raw.trim()) {
+      last = { gap: '\n\n', raw: '' };
+      blocks.push(last);
+      mount(last);
+    }
+    edit(last, 0);
+  };
+  return {
+    focus: () => edit(blocks[0], 0),
+    jump(h) {
+      let line = 0;
+      for (const b of blocks) {
+        line += b.gap.split('\n').length - 1;
+        const rows = b.raw.split('\n');
+        if (h.line >= line && h.line < line + rows.length) {
+          edit(b, rows.slice(0, h.line - line + 1).join('\n').length);
+          return;
+        }
+        line += rows.length - 1;
+      }
+    },
+  };
 }
 
 function handleCommonMarkdownKeys(e, ta, onMutate) {
@@ -2330,7 +2072,7 @@ function handleCommonMarkdownKeys(e, ta, onMutate) {
     onMutate();
     return;
   }
-  if (mod && k === 'k') {
+  if (mod && e.shiftKey && k === 'k') {
     e.preventDefault();
     const s = ta.selectionStart;
     const end = ta.selectionEnd;
@@ -2904,6 +2646,12 @@ function renderHot(reset=false) {
 function hotWorkspace(view) {
   const actions=el('hot-actions');
   actions.replaceChildren();
+  if(location.hash==='#topics/inbox'){
+    hotButton(actions,'wave','返回热点时间线',()=>{location.hash='topics'},'soft','热点时间线');
+    paperInbox(view);
+    return;
+  }
+  hotButton(actions,'paper','论文收件箱',()=>{location.hash='topics/inbox'},'soft','论文收件箱');
   hotButton(actions,'tune','日报设置',()=>openTopicOrSettingsModal('settings',state.settings));
   hotButton(actions,'plus','新增热点',()=>openTopicOrSettingsModal('topics'),'primary','新增热点');
   const root=node(view,'div','');
@@ -3218,12 +2966,13 @@ async function refresh() {
   if (!bootstrapped || page !== 'ideas') {
     const deskData = await api('/api/desk');
     if (ticket !== generation) return;
-    if (page==='topics' && bootstrapped && el('hot-workspace') && sameHot(state,deskData)) return;
+    if (page==='topics' && bootstrapped && (el('paper-inbox') || el('hot-workspace') && sameHot(state,deskData))) return;
     state = { ...state, ...deskData };
     bootstrapped = true;
   } else {
     const out = await api('/api/desk', 'POST', { action: 'noteTree' });
     if (ticket !== generation) return;
+    if (notesUi.currentNote) return;
     if (out.noteTree) state = { ...state, noteTree: out.noteTree };
   }
   el('error').textContent = '';
@@ -3233,8 +2982,13 @@ async function refresh() {
 async function route() {
   const [tab, id] = location.hash.slice(1).split('/');
   const nextTab = Object.hasOwn(pages, tab) ? tab : 'projects';
+  if (page === 'ideas' && nextTab === page && notesUi.currentNote) return;
   if (nextTab !== page) {
-    await flushNoteSave();
+    if (page === 'ideas') {
+      try { await flushNoteSave(); }
+      catch { location.hash = 'ideas'; return; }
+      resetReader();
+    }
     exitBatchMode();
   }
   page = nextTab;
@@ -3257,48 +3011,65 @@ async function route() {
 }
 
 document.addEventListener?.('click', () => closeFloatingMenu());
-document.addEventListener?.('keydown', (e) => {
-  if (page !== 'ideas') return;
+document.addEventListener?.('keydown', e => {
+  if (page !== 'ideas' || e.isComposing || e.defaultPrevented || el('editor')?.open) return;
   const mod = e.ctrlKey || e.metaKey;
-  const k = (e.key || '').toLowerCase();
-  if (mod && k === 's') {
+  const key = e.key.toLowerCase();
+  const reader = notesUi.reader;
+  if (mod && key === 's') {
     e.preventDefault();
-    flushNoteSave();
-  } else if (mod && k === 'e') {
+    flushNoteSave().catch(noteError);
+  } else if (mod && key === 'e' && reader) {
     e.preventDefault();
-    notesUi.mode = notesUi.mode === 'live' ? 'source' : (notesUi.mode === 'source' ? 'preview' : 'live');
-    notesUi.activeBlockIdx = -1;
-    render();
-  } else if (mod && (k === 'p' || k === 'o')) {
+    reader.switchMode({ live: 'source', source: 'preview', preview: 'live' }[notesUi.mode]);
+  } else if (mod && ['k', 'p', 'o'].includes(key)) {
     e.preventDefault();
     openQuickSwitcherModal();
-  } else if (mod && k === 'n') {
+  } else if (mod && key === 'n') {
     e.preventDefault();
-    createNewNoteInTree();
-  } else if (mod && e.key === '\\') {
+    createNewNote().catch(noteError);
+  } else if (mod && key === '\\' && reader) {
     e.preventDefault();
-    notesUi.hideLeft = !notesUi.hideLeft;
-    render();
-  } else if (e.key === 'F2' && notesUi.currentNote && !el('editor')?.open) {
+    backToShelf().catch(noteError);
+  } else if (key === 'f2' && reader) {
     e.preventDefault();
-    notesUi.renaming = { kind: 'note', tagId: notesUi.currentNote.tagId, relPath: notesUi.currentNote.relPath };
-    render();
+    reader.rename();
+  } else if (key === 'escape') {
+    closeFloatingMenu();
+    reader?.closePrefs();
   }
 });
-window.addEventListener?.('focus', () => {
-  if (page === 'ideas' && !notesUi.dirty && !el('editor')?.open) {
-    action({ action: 'noteTree' }, false).then(() => {
-      if (notesUi.currentNote) {
-        action({ action: 'noteRead', tagId: notesUi.currentNote.tagId, relPath: notesUi.currentNote.relPath }, false)
-          .then((r) => {
-            if (!notesUi.dirty && r.note && r.note.updatedAt !== notesUi.currentNote.updatedAt) {
-              notesUi.currentNote = r.note;
-              render();
-            }
-          }).catch(() => {});
-      }
-    }).catch(() => {});
-  }
+window.addEventListener?.('resize', () => notesUi.reader?.refit());
+document.fonts?.ready.then(() => notesUi.reader?.refit());
+window.addEventListener?.('beforeunload', e => {
+  if (!notesUi.currentNote || (!notesUi.dirty && !notesUi.saving && notesUi.titleDraft === notesUi.currentNote.title)) return;
+  e.preventDefault();
+  e.returnValue = true;
+  flushNoteSave().catch(noteError);
+});
+window.addEventListener?.('focus', async () => {
+  const cur = notesUi.currentNote;
+  const ticket = notesUi.ticket;
+  const stamp = cur?.updatedAt;
+  const idle = () => page === 'ideas' && ticket === notesUi.ticket && cur === notesUi.currentNote &&
+    cur?.updatedAt === stamp && !notesUi.dirty && !notesUi.saving && !el('editor')?.open && (!cur || notesUi.titleDraft === cur.title);
+  if (!idle()) return;
+  try {
+    const { noteTree } = await api('/api/desk', 'POST', { action: 'noteTree' });
+    if (!idle()) return;
+    state.noteTree = noteTree;
+    if (!cur) {
+      if (document.activeElement?.tagName !== 'INPUT') render();
+      return;
+    }
+    const { note } = await action({ action: 'noteRead', tagId: cur.tagId, relPath: cur.relPath }, false);
+    if (!idle() || note.updatedAt === cur.updatedAt) return;
+    if (document.activeElement?.tagName === 'TEXTAREA') {
+      showBanner('磁盘上的笔记已变化，请返回刊物后重新打开，避免覆盖外部修改。', 'warn');
+      return;
+    }
+    showNote(note, notesUi.mode);
+  } catch (err) { if (idle()) noteError(err); }
 });
 
 el('date').textContent = new Date().toLocaleDateString('zh-CN', { dateStyle: 'full' });
@@ -3316,13 +3087,13 @@ el('batch-btn').onclick = () => {
 };
 el('add').onclick = () => {
   if (page === 'projects') openProjectModal();
-  else if (page === 'ideas') createNewNoteInTree();
+  else if (page === 'ideas') createNewNote().catch(noteError);
   else openTopicOrSettingsModal('topics');
 };
 el('settings').onclick = () => openTopicOrSettingsModal('settings', state.settings);
 window.onhashchange = route;
 window.addEventListener('keydown', e=>{
-  if (e.key==='Escape' && page==='topics' && !batchMode && !document.querySelector('dialog[open]') && !activeFloatingMenu) closeHotPanel();
+  if (e.key==='Escape' && el('hot-workspace') && !document.querySelector('dialog[open]') && !activeFloatingMenu) closeHotPanel();
 });
 window.matchMedia?.('(max-width:1100px)')?.addEventListener?.('change', e=>{
   if(page==='topics' && el('hot-workspace')) {
@@ -3332,6 +3103,7 @@ window.matchMedia?.('(max-width:1100px)')?.addEventListener?.('change', e=>{
   }
 });
 setInterval(() => {
+  if (el('paper-inbox')) return;
   if (page === 'topics' && !activeFloatingMenu && document.activeElement?.id!=='hot-query' && !document.hidden && !document.querySelector('dialog[open]')) {
     refresh().catch((e) => { el('error').textContent = e.message; });
   }
