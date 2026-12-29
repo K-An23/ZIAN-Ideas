@@ -13,11 +13,14 @@ function canonical(raw){
   if(u.hostname==='arxiv.org'){u.protocol='https:';u.pathname=u.pathname.replace(/v\d+$/,'');}
   return u.href.replace(/\/$/,'');
 }
-function relevant(query,text){
-  const terms=query.toLowerCase().match(/[\p{L}\p{N}+#]+/gu)||[];
+function matcher(text){
   const tokens=new Set(text.toLowerCase().match(/[\p{L}\p{N}+#]+/gu));
-  return terms.length>0 && terms.every(t=>/[\u3400-\u9fff]/.test(t)?text.includes(t):tokens.has(t));
+  return query=>{
+    const terms=query.toLowerCase().match(/[\p{L}\p{N}+#]+/gu)||[];
+    return terms.length>0 && terms.every(t=>/[\u3400-\u9fff]/.test(t)?text.includes(t):tokens.has(t));
+  };
 }
+function relevant(query,text){return matcher(text)(query);}
 function officialSource(link){
   if(!link) return '';
   const u=new URL(link);
@@ -166,4 +169,4 @@ function cluster(rows){
   while(ordered.length<groups.size) for(const bin of bins.values()) if(bin.length) ordered.push(bin.shift());
   return ordered;
 }
-module.exports={collect,names:Object.keys(sources),identify,officialEntries,officialSource,canonical,cluster,relevant};
+module.exports={collect,names:Object.keys(sources),identify,officialEntries,officialSource,canonical,cluster,relevant,matcher};

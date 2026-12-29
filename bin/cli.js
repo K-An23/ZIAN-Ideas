@@ -9,6 +9,11 @@ const help=`ZIAN-Ideas | node bin/cli.js COMMAND
   reports [ID] [--all]       最近的日报及优先推荐，--all 包括其余来源
   research ID|ideas [--recheck]  触发并等待，ideas 串行调研全部启用的想法
   rate REPORT URL yes|no|clear   评价来源，合并的来源使用 reportId
+  inbox status | sync        查询每日缺口与统计，或等待 phone-rss 只读同步
+  inbox list [--view matched|today|backfill|unread|saved|all]
+    [--topic ID] [--kind new|cross|replace] [--category cs.AI|cs.LG|cs.CL|cs.CV|cs.CR]
+    [--q 关键词或arXiv编号] [--sort relevance|date] [--limit 1..100] [--offset N]
+    默认主题匹配，today 今日新增，backfill 离线补收，unread 未读，saved 收藏，all 全部归档。
 返回 JSON。--recheck 仅用于想法，重查上个日报周期至今。调研会联网并保存结果。
 退出码 0 成功，1 服务或调研失败，2 参数错误。ZIAN_PORT 默认为 8787。`;
 function invalid(){process.exitCode=2;throw Error(help);}
@@ -29,10 +34,32 @@ function topic(t){
   return {id:t.id,title:t.title,idea:!!t.note,active:!!t.active,query:t.query,
     busy:t.busy,checked:t.checked,status:t.status,progress:t.progress};
 }
+async function inbox(cmd,args){
+  if(!['list','sync','status'].includes(cmd)||!/^\d{1,5}$/.test(port)||args.length%2||cmd!=='list'&&args.length)invalid();
+  const params=new URLSearchParams();
+  if(cmd==='status')params.set('status','1');
+  for(let i=0;i<args.length;i+=2){
+    const key=args[i].slice(2),value=args[i+1];
+    if(!args[i].startsWith('--')||!['topic','category','kind','view','q','sort','offset','limit'].includes(key)
+      ||params.has(key)||!value||value.startsWith('--'))invalid();
+    if(key==='topic'||key==='limit')id(value);
+    if(key==='offset'&&!/^\d+$/.test(value))invalid();
+    params.set(key,value);
+  }
+  const options={redirect:'error',signal:AbortSignal.timeout(cmd==='sync'?1800000:30000)};
+  if(cmd==='sync')Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:'{"action":"sync"}'});
+  const r=await fetch('http://127.0.0.1:'+port+'/api/inbox?'+params,options);
+  const data=await r.json();
+  if(r.status===400)process.exitCode=2;
+  if(!r.ok)throw Error(data.error||'HTTP '+r.status);
+  if(!Array.isArray((data.status||data).archives))throw Error('无法识别论文收件箱服务');
+  return data;
+}
 async function run(args) {
   const [cmd,arg,...rest]=args;
   if(!cmd||cmd==='--help'||cmd==='help')return console.log(help);
   const output=data=>console.log(JSON.stringify(data));
+  if(cmd==='inbox')return output(await inbox(arg,rest));
   if(args.length===1 && ['status','projects','topics'].includes(cmd)){
     const s=await desk();
     if(cmd==='topics')return output(s.topics.map(topic));

@@ -198,6 +198,21 @@ async function handleApi(req, res, url) {
   const method = req.method;
 
   if (p === '/api/jobs/run') return error(res,410,'想法仅记录，自动探究已停用');
+  if (p === '/api/inbox') {
+    const {inbox} = require('./desk');
+    try {
+      if (method === 'GET') return json(res,200,url.searchParams.has('status')
+        ? inbox.status() : inbox.list(Object.fromEntries(url.searchParams)));
+      if (method !== 'POST') return error(res,405,'方法不支持');
+      const body = await readBody(req);
+      if (body.action === 'sync') {
+        await inbox.sync();
+        const info=inbox.status();
+        return json(res,info.error ? 502 : 200,info);
+      }
+      return json(res,200,{changed:inbox.mark(body)});
+    } catch (err) { return error(res,400,err.message); }
+  }
   if (p === '/api/desk') {
     const desk = require('./desk');
     if (method === 'GET') return json(res,200,desk.state());

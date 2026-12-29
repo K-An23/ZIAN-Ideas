@@ -1,0 +1,111 @@
+@media(max-width:420px) {
+  #hot-actions button.soft svg {display:none}
+}
+#view.hot-mode #paper-inbox {
+  height:calc(100dvh - 115px); min-height:470px; display:grid; grid-template-columns:236px minmax(0,1fr);
+  background:#fffefbf2; border:1px solid var(--border); border-radius:22px; overflow:hidden;
+  box-shadow:0 16px 46px #26462f0d; backdrop-filter:blur(18px);
+  .pi-rail {padding:24px 14px; background:#f0f5ef; border-right:1px solid var(--line); overflow:auto}
+  h1 {display:flex; align-items:center; gap:10px; padding:0 10px 20px; font-size:20px}
+  h1 svg {width:22px; height:22px; color:var(--brand)}
+  .pi-rail button {width:100%; justify-content:start; gap:10px; text-align:left; margin-bottom:3px; min-height:42px}
+  .pi-nav span {margin-left:auto; font-size:13px}
+  .pi-topics {border-top:1px solid var(--line); margin-top:16px; padding-top:18px}
+  .pi-topics h3 {font-size:13px; color:var(--sub); margin:0 10px 8px}
+  .pi-topics button {display:grid; grid-template-columns:minmax(0,1fr); gap:0}
+  .pi-rail button.on,.pi-metrics button.on {background:#d9eade; color:#174f39; font-weight:600}
+  .pi-stage {display:flex; flex-direction:column; min-width:0; min-height:0}
+  .pi-head,.pi-archive,.pi-metrics,.pi-search,.pi-tools,.pi-meta,footer a {display:flex; align-items:center}
+  .pi-head {justify-content:space-between; gap:16px; padding:18px 26px;
+    background:linear-gradient(105deg,#faf1d8,#f9f5df 52%,#edf5e9)}
+  .pi-metrics {gap:8px}
+  .pi-metrics button {flex-direction:column; align-items:start; gap:2px; padding:7px 16px; color:#4b5b50; font-size:13px}
+  .pi-metrics strong {font-size:25px; line-height:1.25; color:#1a4937}
+  .pi-archive {gap:16px; font-size:13px}
+  .pi-archive small {display:block; font-size:12px; margin-top:3px; color:#485d50}
+  .pi-archive button {background:var(--brand); color:white; border-radius:22px; padding:8px 16px}
+  .pi-archive button:hover {background:var(--brand-hover)}
+  .pi-notice:empty {display:none}
+  .pi-notice {flex:none; max-height:100px; overflow:auto; padding:8px 28px; background:#fdf0d5; color:#7a4613; font-size:13px; overflow-wrap:anywhere}
+  .pi-notice summary {cursor:pointer}
+  .pi-controls {display:grid; grid-template-columns:minmax(0,1fr) repeat(3,110px); padding:18px 28px 0; gap:10px}
+  .pi-view,.pi-topic {display:none}
+  .pi-search,select {font-size:13px; color:#3e574b; background:#f1f4ef; border:1px solid transparent; height:38px; padding:0 10px; min-width:0; border-radius:11px}
+  .pi-search {gap:8px}
+  .pi-search:focus-within,select:focus-visible {outline:2px solid var(--brand)}
+  .pi-search input {padding:0; width:100%; min-width:0; background:none; border:none; box-shadow:none; outline:none; color:var(--ink)}
+  input::placeholder {color:var(--sub)}
+  .pi-tools {margin:7px 28px 0; justify-content:space-between; font-size:13px; color:var(--sub); border-bottom:1px solid var(--line); padding-bottom:4px}
+  .pi-tools button {padding:6px; color:var(--brand)}
+  .pi-feed {flex:1; min-height:0; overflow:auto; scrollbar-width:thin; scrollbar-color:#71826a48 transparent; padding:0 28px 24px}
+  article {padding:18px 0 20px}
+  .pi-meta {gap:10px; font-size:13px; color:var(--sub)}
+  .pi-meta .dot {flex:none; background:#b8681b}
+  .pi-meta time {margin-left:auto; white-space:nowrap}
+  .pi-meta button {margin:-4px 0}
+  .pi-tag {flex:none; font-size:12px; border-radius:20px; color:#1c5841; padding:2px 9px; background:#e3f1e6}
+  .pi-tag.cross {background:#e7eef6; color:#31587a}
+  .pi-tag.replace {background:#f3ede2; color:#725126}
+  h2 {font-size:18px; letter-spacing:-.15px; margin:7px 0 3px; text-wrap:pretty}
+  .is-read h2 {color:#4d6159; font-weight:500}
+  .pi-authors {font-size:13px; color:var(--sub); margin-bottom:9px; overflow-wrap:anywhere}
+  p {line-height:1.7; color:#3e524a}
+  .pi-short {display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
+  footer {gap:14px; font-size:13px; color:var(--brand)}
+  footer button {padding:5px 8px; font-size:13px}
+  footer .pi-toggle {background:#eaf3ec; padding:5px 12px; border-radius:20px}
+  footer a {gap:5px; text-decoration:none; color:var(--brand); white-space:nowrap}
+  footer a:hover {text-decoration:underline}
+  footer svg {width:16px; height:16px}
+  .pi-hits {color:#54685d}
+  .pi-read {margin-left:auto}
+  .pi-more {display:flex; margin:16px auto; background:#edf4ed; color:var(--brand)}
+  @media(max-width:1020px){
+    grid-template-columns:196px minmax(0,1fr);
+    .pi-head {padding:14px 16px; gap:6px}
+    .pi-metrics {gap:1px}
+    .pi-metrics button {padding:6px 9px}
+    .pi-archive {gap:8px}
+    .pi-archive button {padding:7px 10px}
+    .pi-controls {padding:14px 16px 0; gap:6px; grid-template-columns:minmax(0,1fr) repeat(3,92px)}
+    .pi-tools {margin-inline:16px}
+    .pi-feed {padding-inline:16px}
+    .pi-rail {padding-inline:10px}
+    h1 {font-size:18px}
+    footer {gap:8px}
+    select {padding:0 6px}
+  }
+  @media(max-width:800px){
+    grid-template-columns:minmax(0,1fr);
+    .pi-rail {display:none}
+    .pi-controls {grid-template-columns:repeat(3,minmax(0,1fr))}
+    .pi-view,.pi-topic {display:block}
+  }
+  @media(max-width:720px){
+    height:calc(100dvh - 133px); min-height:470px;
+    .pi-head {display:block; padding:10px 14px}
+    .pi-metrics {justify-content:space-between; gap:4px; margin-bottom:7px}
+    .pi-metrics button {flex:1; align-items:center; padding:4px 6px}
+    .pi-metrics strong {font-size:21px}
+    .pi-archive {justify-content:space-between; padding:0 4px}
+    .pi-archive small {margin-top:0}
+    .pi-notice {padding:7px 14px}
+    .pi-controls {padding:12px 14px 0}
+    .pi-search {grid-column:1/-1}
+    .pi-view,.pi-topic {grid-column:span 3}
+    .pi-controls {grid-template-columns:repeat(6,minmax(0,1fr))}
+    .pi-kind,.pi-category,.pi-sort {grid-column:span 2}
+    .pi-search,select {height:34px}
+    .pi-tools {margin:4px 14px 0; padding:0}
+    .pi-feed {padding:0 14px 16px}
+    .pi-meta {gap:6px; font-size:12px}
+    article {padding:14px 0}
+    h2 {font-size:16px}
+    .pi-hits {display:none}
+    footer {gap:5px; justify-content:space-between}
+    footer a,footer button {font-size:12px; gap:3px}
+    footer .pi-toggle,.pi-read {padding:5px 6px}
+    .pi-read {margin:0}
+  }
+  @media(max-width:380px){.pi-read svg,footer a svg{display:none}}
+}

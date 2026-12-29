@@ -374,6 +374,7 @@ function syncIdeas(tree, boundary) {
 }
 const listTopics = () => db.prepare(`SELECT t.*,n.note,n.custom FROM topics t LEFT JOIN note_topics n ON n.topic=t.id
   WHERE n.present IS NULL OR n.present=1 ORDER BY t.id DESC`).all();
+const inbox = require('./inbox').createInbox(db,listTopics);
 
 function sourceNames(t) {
   return ['GitHub','HN 讨论','DEV 文章', ...(officialSource(t.link) ? ['官方'] : [])];
@@ -613,6 +614,7 @@ function trigger(topic, manual = false, replay=false) {
 }
 
 function start() {
+  inbox.start();
   projects.start();
   network.start();
   let scanned = 0;
@@ -877,4 +879,4 @@ async function save(b) {
   throw Error('无效操作');
 }
 
-module.exports = { start, state, save, parseObsidianMdText, buildObsidianMd, normalizeTagsList };
+module.exports = { start, state, save, inbox, parseObsidianMdText, buildObsidianMd, normalizeTagsList };
