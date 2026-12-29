@@ -37,7 +37,12 @@ const notesUi = {
   selectedFolder: '',
   currentNote: null, // { tagId, tagName, tagColor, relPath, filepath, folder, title, body, updatedAt, obsidianSynced }
   loadingKey: '',
-  mode: 'live', // 'live' | 'source' | 'preview'
+  mode: 'live', // 'live' | 'source' | 'preview' | 'gallery'
+  galleryTagFilter: 'all',
+  prefsOpen: false,
+  edTheme: (() => { try { return localStorage.getItem('zian-ed-theme') || 'paper'; } catch { return 'paper'; } })(),
+  edFont: (() => { try { return localStorage.getItem('zian-ed-font') || 'serif'; } catch { return 'serif'; } })(),
+  edFontSize: (() => { try { const v = Number(localStorage.getItem('zian-ed-font-size')); return Number.isFinite(v) && v >= 14 && v <= 22 ? v : 16.5; } catch { return 16.5; } })(),
   activeBlockIdx: -1,
   focusCursor: null, // null | 'start' | 'end' | number
   collapsedTags: new Set(),
@@ -1358,6 +1363,9 @@ function renderNotesWorkspace(rootContainer) {
   if (notesUi.hideLeft) wsCls.push('hide-left');
   if (notesUi.hideRight) wsCls.push('hide-right');
   const ws = node(rootContainer, 'div', '', wsCls.join(' '));
+  ws.dataset.edTheme = notesUi.edTheme;
+  ws.dataset.edFont = notesUi.edFont;
+  ws.style.setProperty('--ed-font-size', `${notesUi.edFontSize}px`);
 
   /* ==================== 1. 左侧：彩色单标签文件树 ==================== */
   const sidebar = node(ws, 'aside', '', 'obs-sidebar');
@@ -1683,24 +1691,149 @@ function renderNotesWorkspace(rootContainer) {
 
   const modeSeg = node(topRight, 'div', '', 'mode-seg');
   for (const [mKey, mLabel, mTip] of [
+    ['gallery', '刊物', '双列刊物卡片流浏览全部或指定标签的想法笔记'],
     ['live', '实时预览', '像 Obsidian 一样原地混排：光标块展开 Markdown 源码，失焦块即时渲染排版 (Ctrl+E)'],
     ['source', '源码', '整篇 Markdown 纯源码编辑模式 (Ctrl+E)'],
-    ['preview', '阅读', '只读排版阅读视图，支持直接勾选待办与点击双链跳转'],
+    ['preview', '阅读', '杂志纸感只读排版阅读视图，支持直接勾选待办与点击双链跳转'],
   ]) {
     const mb = node(modeSeg, 'button', mLabel, notesUi.mode === mKey ? 'active' : '');
     mb.type = 'button';
     mb.title = mTip;
     mb.onclick = () => {
       notesUi.mode = mKey;
+      notesUi.prefsOpen = false;
       notesUi.activeBlockIdx = -1;
       render();
     };
   }
 
+  const aaBtn = node(topRight, 'button', 'Aa', 'obs-icon-btn');
+  aaBtn.type = 'button';
+  aaBtn.title = '阅读纸色、字体与字号设置';
+  aaBtn.style.fontWeight = '600';
+  aaBtn.onclick = (e) => {
+    e.stopPropagation();
+    notesUi.prefsOpen = !notesUi.prefsOpen;
+    render();
+  };
+
   const toggleRightBtn = node(topRight, 'button', '大纲', 'obs-icon-btn');
   toggleRightBtn.type = 'button';
   toggleRightBtn.title = '显示/隐藏右侧大纲与反向链接面板';
   toggleRightBtn.onclick = () => { notesUi.hideRight = !notesUi.hideRight; render(); };
+
+  if (notesUi.prefsOpen) {
+    const pop = node(topbar, 'div', '', 'ed-prefs-pop');
+    pop.onclick = (e) => e.stopPropagation();
+    const mkRow = (label, options, currentVal, onPick) => {
+      const row = node(pop, 'div', '', 'ed-prefs-row');
+      node(row, 'span', label);
+      const seg = node(row, 'div', '', 'ed-seg');
+      for (const [val, txt] of options) {
+        const b = node(seg, 'button', txt, currentVal === val ? 'active' : '');
+        b.type = 'button';
+        b.onclick = () => onPick(val);
+      }
+    };
+    mkRow('纸色', [['paper', '暖纸'], ['pure', '清爽'], ['night', '夜读']], notesUi.edTheme, (v) => {
+      notesUi.edTheme = v;
+      try { localStorage.setItem('zian-ed-theme', v); } catch {}
+      render();
+    });
+    mkRow('字体', [['serif', '宋体'], ['kai', '文楷'], ['sans', '黑体']], notesUi.edFont, (v) => {
+      notesUi.edFont = v;
+      try { localStorage.setItem('zian-ed-font', v); } catch {}
+      render();
+    });
+    const sizeRow = node(pop, 'div', '', 'ed-prefs-row');
+    node(sizeRow, 'span', '字号');
+    const sizeSeg = node(sizeRow, 'div', '', 'ed-seg');
+    const decB = node(sizeSeg, 'button', 'A-');
+    decB.type = 'button';
+    decB.onclick = () => {
+      notesUi.edFontSize = Math.max(14, Number((notesUi.edFontSize - 1).toFixed(1)));
+      try { localStorage.setItem('zian-ed-font-size', String(notesUi.edFontSize)); } catch {}
+      render();
+    };
+    node(sizeSeg, 'span', `${notesUi.edFontSize}px`).style.cssText = 'padding:3px 8px;font-size:11.8px;color:var(--ed-ink);font-variant-numeric:tabular-nums;';
+    const incB = node(sizeSeg, 'button', 'A+');
+    incB.type = 'button';
+    incB.onclick = () => {
+      notesUi.edFontSize = Math.min(22, Number((notesUi.edFontSize + 1).toFixed(1)));
+      try { localStorage.setItem('zian-ed-font-size', String(notesUi.edFontSize)); } catch {}
+      render();
+    };
+  }
+
+  // 刊物卡片流浏览视图
+  if (notesUi.mode === 'gallery') {
+    const galleryScroll = node(mainPane, 'div', '', 'obs-canvas-scroll');
+    const wrap = node(galleryScroll, 'div', '', 'obs-gallery-wrap');
+    const head = node(wrap, 'div', '', 'obs-gallery-head');
+    const headLeft = node(head, 'div');
+    node(headLeft, 'h2', '想法刊物', 'obs-gallery-title');
+    node(headLeft, 'p', '点开任意卡片即可进入杂志纸感视图阅读与编辑', 'obs-gallery-sub');
+    button(head, '＋ 新建笔记', () => createNewNoteInTree(), 'primary');
+
+    const filters = node(wrap, 'div', '', 'obs-gallery-filters');
+    const mkFilterChip = (id, label, colorHex) => {
+      const ch = node(filters, 'button', '', 'obs-gchip' + (notesUi.galleryTagFilter === id ? ' active' : ''));
+      ch.type = 'button';
+      if (colorHex) {
+        const d = node(ch, 'span', '', 'tag-dot');
+        d.style.background = notesUi.galleryTagFilter === id ? '#fff' : colorHex;
+      }
+      node(ch, 'span', label);
+      ch.onclick = () => { notesUi.galleryTagFilter = id; render(); };
+    };
+    mkFilterChip('all', `全部 · ${treeData.totalNotes || 0}`, '');
+    for (const t of treeData.tags || []) {
+      mkFilterChip(t.id, `${t.name} · ${t.noteCount || 0}`, getColorInfo(t.color).hex);
+    }
+
+    const q = notesUi.treeQuery.toLowerCase().trim();
+    const cards = getAllFlatNotes()
+      .filter((n) => notesUi.galleryTagFilter === 'all' || n.tagId === notesUi.galleryTagFilter)
+      .filter((n) => !q || `${n.title} ${n.snippet || ''} ${n.tagName || ''}`.toLowerCase().includes(q))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+    if (!cards.length) {
+      const emp = node(wrap, 'div', '', 'obs-empty-pane');
+      node(emp, 'p', '当前筛选下暂无想法笔记，点右上角新建一篇吧。', 'sub');
+    } else {
+      const grid = node(wrap, 'div', '', 'obs-gallery-grid');
+      for (const n of cards) {
+        const tagObj = (treeData.tags || []).find((t) => t.id === n.tagId);
+        const card = node(grid, 'button', '', 'obs-digest-card');
+        card.type = 'button';
+        applyTagVars(card, n.tagColor);
+
+        const cov = node(card, 'div', '', 'obs-digest-cover');
+        const tBadge = node(cov, 'span', '', 'obs-digest-tag');
+        node(tBadge, 'span', '', 'tag-dot');
+        node(tBadge, 'span', n.tagName || '未分类');
+        if (tagObj?.obsidianSynced) {
+          node(cov, 'small', 'Obsidian').style.color = 'var(--ed-ink-3)';
+        }
+
+        const bd = node(card, 'div', '', 'obs-digest-body');
+        node(bd, 'h3', n.title, 'obs-digest-title');
+        node(bd, 'p', n.snippet || '暂无摘要，点击进入阅读或补充正文…', 'obs-digest-excerpt');
+        const ft = node(bd, 'div', '', 'obs-digest-foot');
+        const dt = n.updatedAt ? new Date(n.updatedAt).toLocaleDateString('zh-CN') : '最近';
+        node(ft, 'span', dt);
+        node(ft, 'span', '打开阅读 →');
+
+        card.onclick = async () => {
+          notesUi.mode = 'preview';
+          await openNoteByRef(n.tagId, n.relPath);
+        };
+      }
+    }
+
+    node(ws, 'aside', '', 'obs-aside');
+    return;
+  }
 
   // 无打开笔记时的空白引导页
   if (!cur) {
@@ -1717,12 +1850,14 @@ function renderNotesWorkspace(rootContainer) {
     return;
   }
 
-  // 主滚动文档画布
+  // 主滚动文档画布（杂志纸感：淡色渐变页头 + 暖纸正文容器）
   const canvasScroll = node(mainPane, 'div', '', 'obs-canvas-scroll');
   const doc = node(canvasScroll, 'div', '', 'obs-doc');
+  const docHero = node(doc, 'div', '', 'obs-doc-hero');
+  if (curTag) applyTagVars(docHero, curTag.color);
 
   // A) Obsidian 内联大标题（对应磁盘 .md 文件名）
-  const titleInput = node(doc, 'input', '', 'obs-inline-title');
+  const titleInput = node(docHero, 'input', '', 'obs-inline-title');
   titleInput.id = 'obs-inline-title';
   titleInput.value = cur.title;
   titleInput.placeholder = '无标题笔记';
@@ -1752,7 +1887,7 @@ function renderNotesWorkspace(rootContainer) {
   };
 
   // B) Obsidian 文档属性栏（单标签彩色选择 + Obsidian 同步状态直连）
-  const props = node(doc, 'div', '', 'obs-props');
+  const props = node(docHero, 'div', '', 'obs-props');
   const tagPropRow = node(props, 'div', '', 'obs-prop-row');
   node(tagPropRow, 'span', '唯一标签', 'obs-prop-key');
   const tagSelector = node(tagPropRow, 'button', '', 'obs-tag-pill');
@@ -1855,9 +1990,11 @@ function renderNotesWorkspace(rootContainer) {
     }
   }
 
+  const docBody = node(doc, 'div', '', 'obs-doc-body');
+
   // C) 正文编辑区：1. 实时预览 (Live Preview) / 2. 源码模式 (Source) / 3. 阅读视图 (Preview)
   if (notesUi.mode === 'preview') {
-    const readBox = node(doc, 'div', '', 'md-render');
+    const readBox = node(docBody, 'div', '', 'md-render editorial-read');
     readBox.innerHTML = cur.body?.trim() ? mdHtml(cur.body) : '<p class="sub">暂无正文内容，按 Ctrl+E 切换到实时预览开始撰写。</p>';
     bindRenderedMarkdownInteractions(readBox, (lineIdx) => {
       const srcLines = (cur.body || '').split('\n');
@@ -1869,7 +2006,7 @@ function renderNotesWorkspace(rootContainer) {
       }
     });
   } else if (notesUi.mode === 'source') {
-    const ta = node(doc, 'textarea', '', 'obs-source-textarea');
+    const ta = node(docBody, 'textarea', '', 'obs-source-textarea');
     ta.placeholder = '输入 Markdown 正文（支持 [[双链]]、行首 / 斜杠命令、- [ ] 待办、> [!IDEA] Callout）…';
     ta.value = cur.body || '';
     const autoHeight = () => {
@@ -1889,7 +2026,7 @@ function renderNotesWorkspace(rootContainer) {
     setTimeout(autoHeight, 0);
   } else {
     // 默认：类 Obsidian Live Preview 逐块原地展开编辑器
-    const lpWrap = node(doc, 'div', '', 'lp-container');
+    const lpWrap = node(docBody, 'div', '', 'lp-container');
     let blocks = window.ZianMarkdown?.splitBlocks
       ? window.ZianMarkdown.splitBlocks(cur.body || '')
       : [{ raw: cur.body || '', kind: 'paragraph', startLine: 0 }];
