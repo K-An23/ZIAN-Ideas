@@ -363,3 +363,6 @@ node scripts/seed.js              # 写入 3 个初始想法（已有想法时�
 一轮探究约消耗 2-5 分钟、几十次模型调用与上百条检索；每轮会真实抓取正文并运行代码。
 如果想控制用量，可以在「设置」页调低「单轮最大工具步数」和「每次运行最多处理几个想法」。
 
+## Agent CLI
+
+服务运行时执行 `node bin/cli.js status` 查看状态，`node bin/cli.js reports` 查看优先来源，`node bin/cli.js research ideas` 联网执行想法调研。支持 JSON 输出，详细参数见 `node bin/cli.js --help` 和 [技术文档](docs/技术文档.md)。

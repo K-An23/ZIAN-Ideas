@@ -6,7 +6,7 @@ const mdHtml = (s) => (window.ZianMarkdown ? window.ZianMarkdown.renderMarkdown(
 const pages = {
   projects: ['项目', '本地项目工作台', '在本地集中整理所有开发项目、Git 版本与待办事项，按需一键同步至个人 GitHub。'],
   ideas: ['想法', '灵感与构思笔记', '基于彩色单标签文件树的类 Obsidian 实时预览工作区，各标签可直连本机 Obsidian 路径共享笔记。'],
-  topics: ['热点', '公开热点追踪', '独立订阅公开技术话题，查看每日汇总、引用溯源与官方动态。'],
+  topics: ['热点', '每日调研', '按日汇总热点进展和社区评论，离线后从上次成功调研处补查。'],
 };
 
 const FALLBACK_TAG_PALETTE = [
@@ -1366,8 +1366,17 @@ function renderNotesWorkspace(rootContainer) {
   node(sideTools, 'span', `文件树 · ${treeData.totalNotes || 0}`, 'obs-side-title');
 
   const iconBar = node(sideTools, 'div', '', 'obs-icon-bar');
-  const mkIconBtn = (label, tip, fn) => {
-    const b = node(iconBar, 'button', label, 'obs-icon-btn');
+  const mkIconBtn = (d, tip, fn) => {
+    const b = node(iconBar, 'button', '', 'obs-icon-btn');
+    b.setAttribute('aria-label', tip);
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+    b.appendChild(svg);
     b.type = 'button';
     b.title = tip;
     b.onclick = async (e) => {
@@ -1376,10 +1385,10 @@ function renderNotesWorkspace(rootContainer) {
     };
     return b;
   };
-  mkIconBtn('＋笔记', '在当前标签下新建 Markdown 笔记 (Ctrl+N)', () => createNewNoteInTree());
-  mkIconBtn('＋目录', '在当前标签下新建子文件夹', () => createSubfolderPrompt());
-  mkIconBtn('＋标签', '新增彩色标签分类', () => openTagEditModal(null));
-  mkIconBtn('↻', '重新扫描磁盘与 Obsidian 同步目录', async () => {
+  mkIconBtn('M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8L14 2v6h6M9 14h6m-3-3v6', '在当前标签下新建 Markdown 笔记 (Ctrl+N)', () => createNewNoteInTree());
+  mkIconBtn('M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM9 13h6m-3-3v6', '在当前标签下新建子文件夹', () => createSubfolderPrompt());
+  mkIconBtn('M3 3h9l10 10-9 9L3 12ZM8 7a1 1 0 1 0 0 2 1 1 0 1 0 0-2M11 14h5m-2.5-2.5v5', '新增彩色标签分类', () => openTagEditModal(null));
+  mkIconBtn('M21 4v6h-6M3 20v-6h6M21 10a9 9 0 0 0-17-2M3 14a9 9 0 0 0 17 2', '重新扫描磁盘与 Obsidian 同步目录', async () => {
     await flushNoteSave();
     await action({ action: 'noteTree' }, false);
     if (notesUi.currentNote) {
@@ -2279,6 +2288,7 @@ function trialReport(box, r) {
 
 function renderSummary(parent, text, maxRef, onJump) {
   const p = node(parent, 'p', '');
+  p.style.whiteSpace = 'pre-line';
   let last = 0;
   for (const m of String(text || '').matchAll(/\[(\d{1,3})\]/g)) {
     if (m.index > last) p.append(document.createTextNode(text.slice(last, m.index)));
@@ -2296,6 +2306,8 @@ function renderSummary(parent, text, maxRef, onJump) {
 function showDetail(t) {
   const target = drawer(t.title, '热点消息与来源核验');
   node(target, 'p', t.status, 'sub');
+  if (t.daily) node(target, 'small', '各来源共同覆盖至 ' + when(t.daily));
+  if (t.note) node(target, 'p', '想法概述 · 完整材料保存在本机。公开检索仅使用技术词。', 'sub');
   const trialBox = node(target, 'div', '');
   const refreshTrial = () => {
     trialBox.replaceChildren();
@@ -2320,14 +2332,21 @@ function showDetail(t) {
     const jumpTo = (idx) => {
       srcFilter = 'all';
       expanded = true;
+      listBox.hidden = false;
       drawRefs(idx);
       const row = listBox.querySelector('[data-ref="' + idx + '"]');
       if (row) { row.scrollIntoView({ behavior: 'smooth', block: 'center' }); row.classList.add('ref-hit'); setTimeout(() => row.classList.remove('ref-hit'), 1600); }
     };
     renderSummary(section, report.summary, refs.length, jumpTo);
+    if (t.note) {
+      button(section, '查看来源', () => { listBox.hidden = !listBox.hidden; if (chipBar) chipBar.hidden = listBox.hidden; });
+      listBox.hidden = true;
+      if (chipBar) chipBar.hidden = true;
+    }
     if (chipBar) section.append(chipBar);
     section.append(listBox);
-    const votedUrl = (url) => (state.feedback || []).find((x) => x.report === report.id && x.url === url)?.useful;
+    const voteIds = new Map(refs.map(r=>[r.url,r.reportId ?? report.id]));
+    const votedUrl = (url) => (state.feedback || []).find((x) => x.report === voteIds.get(url) && x.url === url)?.useful;
     function drawChips() {
       if (!chipBar) return;
       chipBar.replaceChildren();
@@ -2356,12 +2375,12 @@ function showDetail(t) {
         const row = node(item, 'p', '');
         link(row, idx + '. ' + r.title, r.url);
         const meta = node(item, 'div', '', 'line vote');
-        node(meta, 'small', [r.source, cited.has(idx) ? '摘要引用' : '', r.published ? when(r.published) : ''].filter(Boolean).join(' · '));
+        node(meta, 'small', [r.section, r.source, cited.has(idx) ? '摘要引用' : '', r.published ? when(r.published) : ''].filter(Boolean).join(' · '));
         if (report.kind !== '日报') continue;
         for (const [index, label] of ['无关', '相关'].entries()) {
           button(meta, label, async () => {
             const cur = votedUrl(r.url);
-            await action({ action: 'rate', report: report.id, url: r.url, useful: cur === index ? null : index });
+            await action({ action: 'rate', report: r.reportId ?? report.id, url: r.url, useful: cur === index ? null : index });
             [...meta.querySelectorAll('button')].forEach((b, i) => b.classList.toggle('primary', votedUrl(r.url) === i));
             drawChips();
             refreshTrial();
@@ -2397,11 +2416,11 @@ function openTopicOrSettingsModal(type, item = {}) {
     field('title', '热点描述（可含链接）');
     field('query', '检索关键词（选填，建议使用项目名）');
     field('link', '官方 GitHub 仓库或 HTTPS RSS / Atom（选填）', 'url');
-    node(box, 'small', '只填写公开信息。检索会访问 GitHub、HN、DEV、arXiv 或 OpenAlex。指定官方源后推送动态，首次读取建立基线。');
+    node(box, 'small', '只填写公开信息。按日查询 GitHub、HN、DEV，官方源一并汇总。');
   } else {
     field('clock', '本机每日汇总时间', 'time');
     field('mode', '汇总方式', 'select', item.ai ? ['CBC 中文摘要', '仅标题'] : ['仅标题', 'CBC 中文摘要']);
-    node(box, 'small', 'CBC 使用本机登录额度，可发送热点描述、公开来源的标题和摘要。');
+    node(box, 'small', 'CBC 使用本机登录额度。自定义热点可发送公开描述，想法只汇总公开材料，笔记正文不发送。');
   }
   el('form').onsubmit = async (ev) => {
     ev.preventDefault();
@@ -2409,8 +2428,10 @@ function openTopicOrSettingsModal(type, item = {}) {
     el('save').disabled = true;
     try {
       if (type === 'topics' && !data.title) throw Error('名称不能为空');
+      if (type === 'topics') filter = '';
       await action({ ...data, id: item.id, ai: data.mode === 'CBC 中文摘要', action: type === 'topics' ? 'topic' : 'settings' });
       el('editor').close();
+      if(type==='topics' && state.topics?.length) hotPick(state.topics[0].id);
     } catch (e) { el('invalid').textContent = e.message; }
     finally { el('save').disabled = false; }
   };
@@ -2484,6 +2505,316 @@ function renderBatchBar(visibleItems) {
   button(actWrap, '退出批量', () => { exitBatchMode(); render(); }, 'ghost');
 }
 
+const hotPaths={
+ plus:'M12 5v14M5 12h14', close:'M6 6l12 12M6 18L18 6', search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
+ bell:'M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0M12 3V2',
+ tune:'M3 6h8m4 0h6M3 18h3m4 0h11M15 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0M10 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
+ inbox:'M3 13l3-9h12l3 9v7H3zM3 13h5l2 3h4l2-3h5', save:'M6 3h12v18l-6-4-6 4z',
+ bolt:'M14 2 4 14h7l-1 8 10-12h-7z',chip:'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
+ book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14', code:'M7 6l-6 6 6 6M17 6l6 6-6 6M14 3l-4 18',
+ wave:'M3 10v4m4-9v14m5-17v20m5-16v12m4-8v4',box:'M2 7l10-5 10 5v10l-10 5-10-5zM2 7l10 5 10-5M12 12v10',
+ link:'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',
+ out:'M14 3h7v7M21 3 10 14M10 5H4v15h15v-6', check:'M2 12l5 5 10-10m-6 8 2 2 9-10',
+ clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',menu:'M3 5h18M3 12h18M3 19h18',
+ paper:'M5 2h10l4 4v16H5zM14 2v5h5M9 12h6m-6 4h5',chat:'M3 4h18v13H9l-6 5zM7 9h10m-10 4h6',
+ pause:'M8 5v14m8-14v14',play:'M6 4l14 8-14 8z',eye:'M2 12q10-16 20 0-10 16-20 0M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0'
+};
+
+// 热点时间线。阅读标记仅保存在本浏览器，调研记录以 /api/desk 为准。
+const hot = { scope:0, tab:'全部', query:'', selected:null, source:'全部', limit:30, closed:false, drawer:false };
+const hotFlags = {};
+for (const name of ['read','saved']) {
+  try { hotFlags[name] = new Set(JSON.parse(localStorage.getItem('zian.daily.'+name) || '[]')); }
+  catch { hotFlags[name] = new Set(); }
+}
+function markHot(name, key, enabled = true) {
+  const flags = hotFlags[name];
+  if (enabled) flags.add(key); else flags.delete(key);
+  try { localStorage.setItem('zian.daily.'+name, JSON.stringify([...flags])); }
+  catch { el('error').textContent = '浏览器未允许保存阅读记录，本次标记只在当前页面有效。'; }
+}
+function hotIcon(parent, name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns,'svg');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('aria-hidden','true');
+  const path = document.createElementNS(ns,'path');
+  path.setAttribute('d',hotPaths[name]);
+  svg.append(path);
+  parent.prepend(svg);
+}
+function hotButton(parent, name, label, fn, cls='icon', text='') {
+  const b = button(parent,text,fn,cls);
+  b.title = label;
+  b.setAttribute('aria-label',label);
+  if (name) hotIcon(b,name);
+  return b;
+}
+function hotTile(parent,t) {
+  const i = t.id%5;
+  const tile = node(parent,'i','','tile');
+  tile.style.setProperty('--bg', ['#deeee5','#f8ead5','#e9e7f6','#dfedf5','#f6e4de'][i]);
+  tile.style.setProperty('--fg', ['#34725b','#98591f','#685a9b','#386b87','#a55442'][i]);
+  hotIcon(tile,t.note?'book':['chip','box','code','wave','chat'][i]);
+}
+function hotMenu(b,t) {
+  const id=t.id;
+  const items=[{label:'调研记录与来源状态',onClick:()=>showDetail(t)}];
+  if (t.active && !t.busy && t.query) items.push({label:'立即调研',onClick:()=>action({action:'check',id})});
+  if (t.note) {
+    items.push({label:'修改公开技术词…',onClick:()=>{
+      const query=prompt('仅填写可发送到公开检索服务的技术词。',t.query);
+      if (query!==null) return action({action:'ideaQuery',id,query});
+    }});
+  } else {
+    if (t.link && /^https?:\/\//i.test(t.link)) items.push({label:'打开官方源 ↗',onClick:()=>window.open(t.link,'_blank','noopener')});
+    if (!t.busy) items.push({label:'配置官方源…',onClick:()=>{
+      const value=prompt('填写 GitHub 仓库或 HTTPS RSS / Atom 地址。留空取消官方源。',t.link||'');
+      if (value!==null) return action({action:'source',id,link:value.trim()});
+    }});
+  }
+  items.push({label:t.active?'暂停追踪':'恢复追踪',onClick:()=>action({action:'toggle',id})});
+  if (!t.note) items.push('---',{label:'删除热点订阅',danger:true,onClick:async()=>{
+    if (confirm('删除「'+t.title+'」及其全部调研记录？')) await action({action:'removeTopic',id});
+  }});
+  const rect=b.getBoundingClientRect();
+  openFloatingMenu(rect.right-210,rect.bottom+5,items);
+}
+function hotPick(scope, tab='全部') {
+  Object.assign(hot,{scope,tab,query:'',selected:null,source:'全部',limit:30,drawer:false});
+  renderHot(true);
+}
+function hotSources(panel, entry) {
+  panel.replaceChildren();
+  if (!entry) return;
+  const {report,refs,t} = entry;
+  const head=node(panel,'div','','sourcehead');
+  const row=node(head,'div','','row');
+  node(row,'h2','引用来源');
+  node(row,'small',String(refs.length));
+  hotButton(row,'close','关闭来源',()=>{hot.closed=true;hot.selected=null;renderHot()},'icon right');
+  node(head,'p',t.title,'cut').title=t.title;
+  node(head,'small',when(report.stamp));
+  const voteIds=new Map(refs.map(r=>[r.url,r.reportId ?? report.id]));
+  const votes=new Map((state.feedback||[]).filter(x=>x.report===voteIds.get(x.url)).map(x=>[x.url,x.useful]));
+  const picks=refs.filter(r=>r.recommended).length;
+  function kind(r) {
+    if (r.official || report.kind==='官方动态') return '官方';
+    if (r.section==='评价与评论'||r.source==='HN 讨论'&&!r.section) return '评论';
+    if (r.source==='GitHub') return '项目';
+    if (r.source==='论文'||r.source==='OpenAlex'||/arxiv\.org/i.test(r.url)) return '论文';
+    return '文章';
+  }
+  const modes=node(head,'div','','modes');
+  const types=[...(picks?['优先看']:[]),'全部',...new Set(refs.map(kind))];
+  if(hot.source==='自动') hot.source=picks?'优先看':'全部';
+  if (!types.includes(hot.source)) hot.source='全部';
+  for(const type of types) button(modes,type,()=>{hot.source=type;hotSources(panel,entry)},type===hot.source?'active':'');
+  const list=node(panel,'div','');
+  list.id='hot-refs';
+  refs.forEach((r,i)=>{
+    const type=kind(r);
+    if (hot.source==='优先看' ? !r.recommended : hot.source!=='全部'&&hot.source!==type) return;
+    const item=node(list,'div','','source');
+    item.id='hot-ref-'+(i+1);
+    const meta=node(item,'div','','row');
+    hotIcon(meta,({项目:'code',评论:'chat',官方:'link',论文:'paper',文章:'book'})[type]);
+    let host=r.source;
+    try { host=new URL(r.url).hostname; } catch {}
+    node(meta,'span','['+(i+1)+'] '+type+' · '+(host||''),'cut');
+    hotIcon(node(meta,'i','','right'),'out');
+    const anchor=link(item,'',r.url);
+    node(anchor||item,'b',r.title||r.url);
+    if (r.recommended) node(item,'p',r.reason?'匹配功能 · '+r.reason:'语义与实现线索匹配');
+    if (r.published) node(item,'small',when(r.published));
+    if (report.kind==='日报') {
+      const vote=node(item,'div','','vote');
+      for (const [value,label] of ['无关','相关'].entries()) {
+        button(vote,label,async()=>{
+          const y=list.scrollTop;
+          await action({action:'rate',report:r.reportId ?? report.id,url:r.url,useful:votes.get(r.url)===value?null:value},false);
+          hotSources(panel,entry);
+          const updated=el('hot-refs');
+          if (updated) updated.scrollTop=y;
+        },votes.get(r.url)===value?'active':'');
+      }
+    }
+  });
+  if (!refs.length) node(list,'p','这条记录没有来源链接。','empty');
+  node(panel,'small','点击标题打开原文');
+}
+function renderHot(reset=false) {
+  const root=el('hot-workspace');
+  if (!root) return;
+  const nav=el('hot-nav'), feed=el('hot-feed'), search=el('hot-query'), side=el('hot-source');
+  const y=reset?0:feed.scrollTop, ny=nav.scrollTop;
+  const topics=state.topics||[], map=new Map(topics.map(t=>[t.id,t]));
+  if (typeof hot.scope==='number' && !map.has(hot.scope)) hot.scope=0;
+  const current=map.get(hot.scope);
+  const entries=[];
+  for(const report of state.bulletins||[]) {
+    const t=map.get(report.topic);
+    if(!t) continue;
+    let refs=[];
+    try { refs=JSON.parse(report.refs); } catch {}
+    const keys=(report.parts || [[report.id,report.stamp]]).map(([id,stamp])=>[t.id,id,stamp].join('/'));
+    entries.push({t,report,refs:Array.isArray(refs)?refs:[],key:keys[0],keys});
+  }
+  const unread=e=>!hotFlags.read.has(e.key);
+  const saved=e=>e.keys.some(k=>hotFlags.saved.has(k));
+  const q=hot.query.trim().toLowerCase();
+  const list=entries.filter(e=>
+    (!hot.scope||(hot.scope==='saved'?saved(e):e.t.id===hot.scope)) &&
+    (hot.tab==='全部'||(hot.tab==='想法线索'?!!e.t.note:!e.t.note)) &&
+    (!q||[e.t.title,e.t.query,e.report.summary,...e.refs.map(r=>r.title+' '+r.url)].join(' ').toLowerCase().includes(q)));
+  const narrow=window.innerWidth<=1100;
+  let selected=list.find(e=>e.key===hot.selected);
+  if (!selected && !narrow && !hot.closed && !list[0]?.t.note) selected=list[0];
+  hot.selected=selected?.key||null;
+  root.classList.toggle('closed',!selected);
+  el('hot-aside').classList.toggle('open',hot.drawer);
+  if(search.value!==hot.query)search.value=hot.query;
+  nav.replaceChildren();
+  function navItem(id,label,pic,count,t) {
+    const b=button(nav,'',()=>hotPick(id),'topic'+(id===hot.scope?' active':''));
+    b.title=label;
+    if (t) hotTile(b,t);else hotIcon(b,pic);
+    node(b,'span',label);
+    if(count) node(b,'small',String(count),id==='saved'?'':'count');
+  }
+  navItem(0,'全部动态','inbox',entries.filter(unread).length);
+  navItem('saved','我的收藏','save',entries.filter(saved).length);
+  const unreadCounts=new Map();
+  for(const e of entries.filter(unread)) unreadCounts.set(e.t.id,(unreadCounts.get(e.t.id)||0)+1);
+  for(const [title,group] of [['自定义热点',topics.filter(t=>t.active&&!t.note)],['想法线索',topics.filter(t=>t.active&&t.note)],['已暂停',topics.filter(t=>!t.active)]]) {
+    if(!group.length&&title==='已暂停')continue;
+    const groupHead=node(nav,'div',title+' · '+group.length,'group');
+    if(title==='自定义热点')hotButton(groupHead,'plus','新增热点',()=>openTopicOrSettingsModal('topics'));
+    for(const t of group)navItem(t.id,t.title,'',unreadCounts.get(t.id),t);
+  }
+  nav.scrollTop=ny;
+  const intro=el('hot-intro');
+  intro.replaceChildren();
+  const title=current?.title||(hot.scope==='saved'?'我的收藏':'全部动态');
+  node(intro,'h1',title,'cut').title=title;
+  const count=list.filter(unread).length;
+  const status=current?[!current.active?'已暂停':current.busy?'调研中':current.note?'想法线索':'每日调研',current.query||'待设置技术词'].join(' · '):list.length+' 条动态 · '+(count?count+' 条未读':'已全部读完');
+  node(intro,'div',status,'muted cut').title=status;
+  const tabs=el('hot-tabs');
+  tabs.replaceChildren();
+  hotButton(tabs,'menu','选择追踪主题',()=>{hot.drawer=true;hot.selected=null;renderHot()}).id='hot-menu';
+  if(current) {
+    node(tabs,'small',current.checked?'上次检查 '+when(current.checked):'等待首次调研','cut').title=current.status||'';
+    hotButton(tabs,'tune','管理追踪',b=>hotMenu(b,current),'right','管理追踪');
+  } else {
+    for (const k of ['全部','热点日报','想法线索']) button(tabs,k,()=>{
+      Object.assign(hot,{tab:k,selected:null,source:'全部',limit:30});renderHot(true);
+    },hot.tab===k?'active':'');
+    hotButton(tabs,'check','当前列表全部已读',()=>{
+      for(const e of list) hotFlags.read.add(e.key);
+      if(list.length)markHot('read',list[0].key);
+      renderHot();
+    },'right','全部已读');
+  }
+  feed.replaceChildren();
+  let previous='';
+  const today=new Date(),yesterday=new Date();
+  yesterday.setDate(today.getDate()-1);
+  for(const entry of list.slice(0,hot.limit)){
+    const {report,t,key,refs}=entry;
+    const stamp=new Date(report.stamp),date=stamp.toDateString();
+    if(date!==previous) {
+      const day=date===today.toDateString()?'今天 · ':date===yesterday.toDateString()?'昨天 · ':'';
+      node(feed,'div',day+stamp.toLocaleDateString('zh-CN',{year:stamp.getFullYear()!==today.getFullYear()?'numeric':undefined,month:'long',day:'numeric'}),'date');
+      previous=date;
+    }
+    const post=node(feed,'article','');
+    const by=node(post,'div','','by');
+    const name=button(by,'',()=>hotPick(t.id));
+    hotTile(name,t);
+    node(name,'strong',t.title,'cut').title=t.title;
+    node(by,'small',t.note?'想法线索':report.kind==='日报'?'每日汇总':'历史动态');
+    node(by,'time',stamp.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}));
+    if(unread(entry))node(by,'i','','dot').title='未读';
+    function reveal(idx) {
+      markHot('read',key);
+      Object.assign(hot,{selected:key,source:idx?'全部':'自动',closed:false,drawer:false});
+      renderHot();
+      const ref=el('hot-ref-'+idx);
+      if(ref){ref.classList.add('selected');ref.scrollIntoView({block:'nearest'});}
+    }
+    renderSummary(post,report.summary||'暂无摘要',refs.length,reveal);
+    const foot=node(post,'footer','');
+    const picks=refs.filter(r=>r.recommended).length;
+    const caption=picks?'优先看 '+picks+' / '+refs.length:refs.length+' 个来源';
+    hotButton(foot,'link','查看引用来源',()=>reveal(0),'cite'+(selected===entry?' active':''),caption);
+    const chips=node(foot,'div','','chips');
+    for (const source of [...new Set(refs.map(r=>r.source).filter(Boolean))].slice(0,3))node(chips,'i',source,'cut');
+    hotButton(foot,unread(entry)?'check':'eye',unread(entry)?'标为已读':'标为未读',()=>{markHot('read',key,unread(entry));renderHot()},'icon right');
+    hotButton(foot,'save',saved(entry)?'取消收藏':'收藏',()=>{const on=!saved(entry);for(const old of entry.keys) hotFlags.saved.delete(old);markHot('saved',key,on);renderHot()},'icon save'+(saved(entry)?' on':''));
+  }
+  if(list.length>hot.limit) button(feed,'加载更多',()=>{hot.limit+=30;renderHot()});
+  if(!list.length) {
+    const box=node(feed,'div','','empty');
+    node(box,'p',q?'没有匹配的调研记录':hot.scope==='saved'?'还没有收藏的动态':current?.busy?'正在调研…':current?.status||'还没有新动态');
+    if(q)button(box,'清空搜索',()=>{hot.query='';renderHot(true)},'cite');
+    else if(current?.active && current.query && !current.busy)button(box,'立即调研',()=>action({action:'check',id:current.id}),'cite');
+    else if(!topics.length)button(box,'新增热点',()=>openTopicOrSettingsModal('topics'),'cite');
+  }
+  feed.scrollTop=y;
+  hotSources(side,selected);
+}
+function hotWorkspace(view) {
+  const actions=el('hot-actions');
+  actions.replaceChildren();
+  hotButton(actions,'tune','日报设置',()=>openTopicOrSettingsModal('settings',state.settings));
+  hotButton(actions,'plus','新增热点',()=>openTopicOrSettingsModal('topics'),'primary','新增热点');
+  const root=node(view,'div','');
+  root.id='hot-workspace';
+  const left=node(root,'aside','');
+  left.id='hot-aside';
+  const label=node(left,'label','','search');
+  hotIcon(label,'search');
+  const input=node(label,'input','');
+  input.id='hot-query';
+  input.type='search';
+  input.placeholder='搜索动态与来源';
+  input.setAttribute('aria-label',input.placeholder);
+  input.oninput=()=>{Object.assign(hot,{query:input.value,limit:30,selected:null,source:'全部'});renderHot(true)};
+  input.onkeydown=e=>{if(e.key==='Enter'){hot.drawer=false;renderHot(true)}};
+  node(left,'div','').id='hot-nav';
+  const foot=node(left,'div','','foot');
+  hotButton(foot,'clock','设置日报时间',()=>openTopicOrSettingsModal('settings',state.settings),'','每日 '+(state.settings?.clock||'09:00'));
+  hotButton(foot,'box','批量管理热点',()=>{hot.drawer=false;filter='';el('batch-btn').click()});
+  const center=node(root,'section','');
+  center.id='hot-center';
+  const hero=node(center,'div','');
+  hero.id='hot-hero';
+  hero.append(el('hot-scene').content.cloneNode(true));
+  node(hero,'div','','intro').id='hot-intro';
+  node(center,'div','','tabs').id='hot-tabs';
+  node(center,'div','').id='hot-feed';
+  node(root,'div','','hot-mask').onclick=closeHotPanel;
+  const side=node(root,'section','');
+  side.id='hot-source';
+  side.setAttribute('aria-label','引用来源');
+  renderHot();
+}
+function closeHotPanel(){
+  hot.drawer=false;
+  hot.selected=null;
+  hot.closed=true;
+  renderHot();
+}
+function sameHot(a,b) {
+  const before=a.bulletins||[], after=b.bulletins||[];
+  if(before.length!==after.length || before.some((r,i)=>{
+    const next=after[i];
+    return r.id!==next.id || r.stamp!==next.stamp || r.summary!==next.summary || r.refs!==next.refs;
+  })) return false;
+  return JSON.stringify([a.topics,a.settings,a.feedback])===JSON.stringify([b.topics,b.settings,b.feedback]);
+}
+
 /* ========================= 主界面渲染 ========================= */
 
 function renderHeroActions() {
@@ -2535,7 +2866,12 @@ function render() {
   renderHeroActions();
 
   const view = el('view');
+  const isHot = page === 'topics' && !batchMode;
+  const scroll = isHot ? ['hot-nav','hot-feed','hot-refs'].map(id=>[id,el(id)?.scrollTop||0]) : [];
   view.replaceChildren();
+  view.classList.toggle('hot-mode',isHot);
+  if (el('hot-actions')) el('hot-actions').hidden=!isHot;
+  el('date').hidden=isHot;
   const deskChrome = el('desk-chrome');
   const heroBox = el('hero-box');
   const toolbar = el('toolbar');
@@ -2543,6 +2879,14 @@ function render() {
 
   document.body?.classList?.toggle('is-notes-workspace', isNotes);
 
+  if (isHot) {
+    view.classList.remove('notes-mode');
+    deskChrome.hidden=true;
+    el('batch-slot')?.replaceChildren();
+    hotWorkspace(view);
+    for (const [id,top] of scroll) { const panel=el(id); if(panel) panel.scrollTop=top; }
+    return;
+  }
   // 「想法」页收起项目/热点顶栏外框，在同一 1360px 基准位置无缝切换为类 Obsidian 工作台
   if (isNotes) {
     if (deskChrome) deskChrome.hidden = true;
@@ -2559,9 +2903,8 @@ function render() {
   if (toolbar) toolbar.hidden = false;
   view.classList.remove('notes-mode');
 
-  if (page === 'topics') {
-    el('intro').textContent = state.reports?.length ? state.decision : pages.topics[2];
-  }
+  el('batch-btn').hidden = false;
+  if (page === 'topics') el('intro').textContent = '批量管理自定义热点。想法线索随笔记维护，可在追踪菜单中暂停。';
 
   const filters = el('filters');
   filters.replaceChildren();
@@ -2589,7 +2932,8 @@ function render() {
   if (page === 'projects') visibleList = getFilteredProjects();
   else {
     const q = el('search').value.toLowerCase().trim();
-    visibleList = (state.topics || []).filter((item) => !q || JSON.stringify(Object.values(item)).toLowerCase().includes(q));
+    visibleList = (state.topics || []).filter(item => !item.note &&
+      (!q || [item.title,item.query,item.status].join(' ').toLowerCase().includes(q)));
   }
 
   renderBatchBar(visibleList);
@@ -2677,48 +3021,23 @@ function render() {
       }
     } else {
       const statusSlot = node(head, 'div', '', 'card-status-slot');
-      node(statusSlot, 'span', item.active ? (item.busy ? '检查中' : '追踪中') : '已暂停', item.active ? 'pill' : 'pill muted');
-      const trial = (state.reports || []).find((r) => r.topic === id);
+      node(statusSlot, 'span', !item.active ? '已暂停' : !item.query ? '待设置' : item.busy ? '检查中' : '追踪中', item.active && item.query ? 'pill' : 'pill muted');
+
       const metaRow = node(card, 'div', '', 'line');
       metaRow.style.marginTop = '8px';
-      node(metaRow, 'small', item.query + ' · ' + (item.official ? '官方源约每 2 分钟检查' : '每日汇总'));
-      if (trial) node(metaRow, 'span', trial.ended ? '七天观测结束' : `观测 ${trial.success}/${trial.polls}`, 'pill warm');
+      const queryLine = node(metaRow, 'small', (item.query || '待设置公开技术词') + ' · 每日 ' + state.settings.clock);
+      Object.assign(queryLine.style, { maxWidth:'100%', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' });
+      queryLine.title = queryLine.textContent;
+
       const report = (state.bulletins || []).find((x) => x.topic === id);
-      node(card, 'p', report?.summary || '等待新增信息', 'card-desc');
+      node(card, 'p', report ? when(report.stamp)+' · '+report.summary : '等待新增信息', 'card-desc');
       node(card, 'div', (item.checked ? when(item.checked) + ' · ' : '') + (item.status || '就绪'), 'path-line');
     }
 
     const foot = node(card, 'footer', '', 'card-foot');
     if (page === 'topics') {
       button(foot, '消息与来源', () => showDetail(item), 'primary');
-      if (item.active && !item.busy) button(foot, '立即检查', () => action({ action: 'check', id }), 'soft');
-      const moreBtn = button(foot, '⋯', (_, ev) => {
-        const rect = moreBtn.getBoundingClientRect ? moreBtn.getBoundingClientRect() : { right: ev?.clientX || 300, bottom: ev?.clientY || 300 };
-        const menuItems = [];
-        if (item.link) {
-          menuItems.push({ label: '打开官方源链接 ↗', onClick: () => window.open?.(item.link, '_blank') });
-        }
-        if (!item.busy && !(state.reports || []).some((r) => r.topic === id && !r.ended)) {
-          menuItems.push({
-            label: '配置官方源地址…',
-            onClick: async () => {
-              const linkVal = prompt('指定官方 GitHub 仓库或 HTTPS RSS / Atom 地址。留空只收日报。', item.link);
-              if (linkVal !== null) await action({ action: 'source', id, link: linkVal.trim() });
-            },
-          });
-        }
-        menuItems.push({ label: item.active ? '暂停追踪' : '恢复追踪', onClick: () => action({ action: 'toggle', id }) });
-        menuItems.push('---');
-        menuItems.push({
-          label: '删除热点订阅',
-          danger: true,
-          onClick: async () => {
-            if (confirm(`删除「${item.title}」热点记录？`)) await action({ action: 'removeTopic', id });
-          },
-        });
-        openFloatingMenu((rect.right || 320) - 180, (rect.bottom || 300) + 6, menuItems);
-      }, 'ghost card-more-btn');
-      moreBtn.title = '更多操作';
+      button(foot, '管理追踪', b=>hotMenu(b,item), 'soft');
     } else if (page === 'projects') {
       const pendingN = (item.plans || []).filter((x) => !x.done).length;
       button(foot, pendingN ? `待办 · ${pendingN}` : '待办', () => plans(id), pendingN ? 'primary' : 'soft');
@@ -2752,7 +3071,7 @@ function render() {
     const empty = node(view, 'article', '', 'card');
     const hasQuery = Boolean(el('search').value.trim() || filter);
     node(empty, 'h2', hasQuery ? '没有符合当前筛选条件的记录' : `还没有${pages[page][0]}记录`);
-    node(empty, 'p', hasQuery ? '可以点击上方「全部」或清空搜索词查看全部内容。' : '点击右上角「＋ 导入项目」，选择本机已有的项目文件夹即可一键导入。', 'sub');
+    node(empty, 'p', page==='topics' ? '退出批量管理后，可在时间线查看其他动态。' : hasQuery ? '可以点击上方「全部」或清空搜索词查看全部内容。' : '点击右上角「＋ 导入项目」，选择本机已有的项目文件夹即可一键导入。', 'sub');
   }
 }
 
@@ -2762,6 +3081,7 @@ async function refresh() {
   if (!bootstrapped || page !== 'ideas') {
     const deskData = await api('/api/desk');
     if (ticket !== generation) return;
+    if (page==='topics' && bootstrapped && el('hot-workspace') && sameHot(state,deskData)) return;
     state = { ...state, ...deskData };
     bootstrapped = true;
   } else {
@@ -2795,7 +3115,7 @@ async function route() {
   try {
     await refresh();
     const topic = state.topics?.find((x) => x.id === Number(id));
-    if (topic) showDetail(topic);
+    if (topic && page==='topics') hotPick(topic.id);
   } catch (e) { el('error').textContent = e.message; }
 }
 
@@ -2864,8 +3184,18 @@ el('add').onclick = () => {
 };
 el('settings').onclick = () => openTopicOrSettingsModal('settings', state.settings);
 window.onhashchange = route;
+window.addEventListener('keydown', e=>{
+  if (e.key==='Escape' && page==='topics' && !batchMode && !document.querySelector('dialog[open]') && !activeFloatingMenu) closeHotPanel();
+});
+window.matchMedia?.('(max-width:1100px)')?.addEventListener?.('change', e=>{
+  if(page==='topics' && el('hot-workspace')) {
+    hot.drawer=false;
+    if(e.matches) hot.selected=null;
+    renderHot();
+  }
+});
 setInterval(() => {
-  if (page === 'topics' && !document.hidden && !document.querySelector('dialog[open]')) {
+  if (page === 'topics' && !activeFloatingMenu && document.activeElement?.id!=='hot-query' && !document.hidden && !document.querySelector('dialog[open]')) {
     refresh().catch((e) => { el('error').textContent = e.message; });
   }
 }, 5000);

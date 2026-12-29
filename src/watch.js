@@ -82,8 +82,8 @@ function officialHits(id,finish){
   let daily=0,duplicates=0;
   for(const b of db.prepare('SELECT * FROM bulletins WHERE topic=? AND stamp<=? ORDER BY stamp').all(id,finish)){
     for(const r of JSON.parse(b.refs)){
-      if(b.kind==='日报') daily++;
-      else if(b.kind==='官方动态'){
+      if(b.kind==='日报'&&!r.official) daily++;
+      else if(b.kind==='官方动态'||r.official){
         if(hits.has(r.url)) duplicates++;
         else hits.set(r.url,b.stamp);
       }

@@ -53,8 +53,9 @@ async function identify(t){
   const org=await net.json('https://api.github.com/orgs/'+enc(repo.owner.login));
   return org.is_verified?repo.html_url:'';
 }
-async function projects(q,since){
-  const search='"'+q.replace(/["\r\n]/g,' ')+'" in:name,description created:>='+new Date(since).toISOString().slice(0,19)+'Z fork:false';
+async function projects(q,since,end,phrases=[q]){
+  const term=phrases.map(p=>'"'+p.replace(/["\r\n]/g,' ')+'"').join(' OR ');
+  const search=term+' in:name,description created:'+(end?'':'>=')+new Date(since).toISOString().slice(0,19)+'Z'+(end?'..'+new Date(end).toISOString().slice(0,19)+'Z':'')+' fork:false';
   const items=[];
   let limited=false,total=0;
   for(let page=1;page<=3;page++){
@@ -62,11 +63,16 @@ async function projects(q,since){
     total=data.total_count||0;
     items.push(...data.items);
     const more=data.incomplete_results||total>items.length;
+    if(end){
+      limited=more;
+      if(!more||!data.items.length||total>300) break;
+      continue;
+    }
     if(!more||!data.items.length||(total>60&&!(data.items.at(-1)?.stargazers_count>0))) break;
     if(page===3) limited=true;
   }
   let selected=items,note='';
-  if(total>60){
+  if(!end&&total>60){
     const starred=items.filter(r=>r.stargazers_count>0);
     const described=items.filter(r=>!r.stargazers_count&&clean(r.description).length>=24).slice(0,20);
     selected=[...starred,...described];
@@ -74,21 +80,39 @@ async function projects(q,since){
   }
   return {limited,note,rows:selected.map(r=>({
     title:r.stargazers_count>0?r.full_name+' (★'+r.stargazers_count+')':r.full_name,
-    url:r.html_url,snippet:clean(r.description),published:Date.parse(r.created_at)
+    url:r.html_url,stars:r.stargazers_count||0,snippet:clean(r.description),published:Date.parse(r.created_at)
   }))};
 }
-async function discussion(q,since){
-  const data=await net.json('https://hn.algolia.com/api/v1/search_by_date?query='+enc(q)+'&tags=(story,comment)&numericFilters=created_at_i%3E='+Math.floor(since/1000)+'&hitsPerPage=100');
-  return {limited:data.nbHits>data.hits.length,rows:data.hits.map(r=>({
-    title:clean(r.title||r.story_title||r.comment_text),url:'https://news.ycombinator.com/item?id='+r.objectID,
-    snippet:clean(r.comment_text||r.story_text),published:r.created_at_i*1000,group:r.story_id?'hn/'+r.story_id:'hn/'+r.objectID
-  }))};
+async function discussion(q,since,end){
+  const rows=[];
+  let limited=false;
+  for(let page=0;page<10;page++){
+    const data=await net.json('https://hn.algolia.com/api/v1/search_by_date?query='+enc(q)+'&tags=(story,comment)&numericFilters=created_at_i%3E='+Math.floor(since/1000)+(end?',created_at_i%3C='+Math.floor(end/1000):'')+'&hitsPerPage=100&page='+page);
+    for(const r of data.hits){
+      const comment=r.comment_text!=null;
+      rows.push({
+        title:clean(r.title||r.story_title||r.comment_text),url:'https://news.ycombinator.com/item?id='+r.objectID,
+        snippet:clean(r.comment_text||r.story_text),published:r.created_at_i*1000,
+        section:comment?'评价与评论':'热点进展',group:r.story_id?'hn/'+r.story_id:'hn/'+r.objectID
+      });
+    }
+    limited=data.nbHits>rows.length;
+    if(!limited||!data.hits.length||data.nbHits>1000) break;
+  }
+  return {limited,rows};
 }
 async function blogs(q,since){
   const tag=q.toLowerCase().replace(/[^a-z0-9]/g,'');
   if(!tag) return {rows:[]};
-  const items=await net.json('https://dev.to/api/articles?tag='+enc(tag)+'&per_page=100');
-  return {limited:items.length===100 && items.every(i=>Date.parse(i.published_at)>=since),rows:items.map(r=>({title:r.title,snippet:clean(r.description),url:r.url,published:Date.parse(r.published_at)}))};
+  const rows=[];
+  let limited=false;
+  for(let page=1;page<=10;page++){
+    const items=await net.json('https://dev.to/api/articles?tag='+enc(tag)+'&per_page=100&page='+page);
+    rows.push(...items.map(r=>({title:r.title,snippet:clean(r.description),url:r.url,published:Date.parse(r.published_at)})));
+    limited=items.length===100&&items.every(i=>Date.parse(i.published_at)>=since);
+    if(!limited) break;
+  }
+  return {limited,rows};
 }
 async function papers(q,since){
   try{
@@ -103,11 +127,22 @@ async function papers(q,since){
 }
 const sources={'GitHub':projects,'HN 讨论':discussion,'DEV 文章':blogs,'论文':papers};
 async function collect(name,t,since){
-  const data=await sources[name](t.query,since);
+  let data;
+  const phrases=name==='GitHub' && t.phrases?.length?t.phrases:[t.query];
+  if(t.daily && (name==='GitHub'||name==='HN 讨论')){
+    // Narrow a saturated search to the oldest unprocessed interval first.
+    let end=Date.now();
+    for(let attempt=0;attempt<8;attempt++){
+      data=await sources[name](t.query,since,end,phrases);
+      if(!data.limited){data.until=end;break;}
+      if(end-since<=2000) break;
+      end=since+Math.floor((end-since)/2);
+    }
+  }else data=await sources[name](t.query,since);
   const rows=[];
   for(const r of data.rows){
     if(!r.title || !(r.published>=(r.dayOnly?Date.parse(day(since)):since)) || r.published>Date.now()) continue;
-    if(!relevant(t.query,r.title+' '+(r.snippet||''))) continue;
+    if(!phrases.some(p=>relevant(p,r.title+' '+(r.snippet||'')))) continue;
     try{rows.push({...r,url:canonical(r.url),source:data.fallback||name});}catch{}
   }
   return {...data,rows,raw:data.rows.length};

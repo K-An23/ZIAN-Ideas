@@ -298,6 +298,8 @@ const wait=async()=>{
         tagName:tag.toUpperCase(),className:'',textContent:'',innerHTML:'',value:'',hidden:false,disabled:false,
         style:{setProperty(){}},dataset:{},children:[],open:false,selectionStart:0,selectionEnd:0,
         append(c){if(typeof c==='object'){c.parentNode=this;this.children.push(c);}},
+        appendChild(c){this.append(c);return c;},
+        setAttribute(k,v){this[k]=v;},
         removeChild(c){this.children=this.children.filter(x=>x!==c);},
         remove(){if(this.parentNode)this.parentNode.removeChild(this);},
         replaceChildren(){this.children=[];this.innerHTML='';},
@@ -321,7 +323,7 @@ const wait=async()=>{
       ZianMarkdown:g.ZianMarkdown,
       navigator:{clipboard:{writeText(){}}},
       location:{hash:'#ideas'},
-      document:{hidden:false,body:bodyNode,getElementById:id=>els.get(id)||null,createElement:mkNode,createTextNode:s=>({text:s}),querySelector:()=>null,addEventListener(){}},
+      document:{hidden:false,body:bodyNode,getElementById:id=>els.get(id)||null,createElement:mkNode,createElementNS:(_,tag)=>mkNode(tag),createTextNode:s=>({text:s}),querySelector:()=>null,addEventListener(){}},
       fetch:async(u,opts)=>{
         if(opts?.method==='POST'){
           const b=JSON.parse(opts.body||'{}');
@@ -357,7 +359,10 @@ const wait=async()=>{
       return out;
     };
     const btns=findButtons(ws);
-    for(const expected of ['＋笔记','＋目录','＋标签','实时预览','源码','阅读','大纲']){
+    for(const tip of ['新建 Markdown 笔记','新建子文件夹','新增彩色标签','重新扫描磁盘']){
+      assert(btns.some(b=>b.title?.includes(tip)&&b['aria-label']===b.title&&b.children[0]?.tagName==='SVG'),'缺少文件树图标: '+tip);
+    }
+    for(const expected of ['实时预览','源码','阅读','大纲']){
       assert(btns.some(b=>b.textContent===expected),'缺少 Obsidian 工作台核心控件: '+expected);
     }
     // Live Preview 块点击后原地展开为 textarea 编辑源码
@@ -398,7 +403,7 @@ const wait=async()=>{
   const now=Date.now();
   net.json=async()=>[{html_url:url,published_at:new Date(now).toISOString()}];
   feeds.collect=async name=>{
-    if(name==='论文') throw Error('timeout');
+    if(name==='DEV 文章') throw Error('timeout');
     return {rows:[{title:'Cross link',url:'https://example.org/item?utm_source='+name,source:name}],raw:1};
   };
   let entries=['old'];
@@ -406,7 +411,7 @@ const wait=async()=>{
   const check=async()=>{await desk.save({action:'check',id:1});await wait();};
   await check();
   assert.equal(desk.state().topics[0].baseline,1);
-  assert.equal(desk.state().topics[0].progress['论文'].tries,1);
+  assert.equal(desk.state().topics[0].progress['DEV 文章'].tries,1);
   assert.equal(desk.state().bulletins.length,1);
   assert.equal(JSON.parse(desk.state().bulletins[0].refs).length,1);
   entries.push('new','rc-deleted');
@@ -416,8 +421,11 @@ const wait=async()=>{
   };
   await check();
   await check();
-  assert.equal(desk.state().bulletins.length,2);
-  await desk.save({action:'rate',report:1,url:JSON.parse(desk.state().bulletins[1].refs)[0].url,useful:false});
+  assert.equal(desk.state().bulletins.length,1);
+  const dailyRefs=JSON.parse(desk.state().bulletins[0].refs);
+  assert.equal(dailyRefs.length,3);
+  assert.equal(db.prepare('SELECT count(*) n FROM notices WHERE topic=1').get().n,1);
+  await desk.save({action:'rate',report:1,url:dailyRefs[0].url,useful:false});
   assert.equal(desk.state().reports[0].votes.bad,1);
   const endMs=Date.now(),startMs=endMs-168*3600000,bootMs=endMs-5000;
   db.prepare('UPDATE trials SET begin=?,finish=?').run(startMs,endMs);
@@ -440,6 +448,87 @@ const wait=async()=>{
   assert.equal(desk.state().topics[0].active,0);
   await desk.save({action:'removeTopic',id:1});
   assert.equal(desk.state().feedback.length,0);
+
+  // 五段调研之间经历一次失败，未完成的分段不得提前通知。
+  const started=Date.now()-86400000;
+  const dailyId=db.prepare('INSERT INTO topics(title,query,link,started) VALUES(?,?,?,?)')
+    .run('demo','demo','',started).lastInsertRowid;
+  const refresh=async()=>{await desk.save({action:'check',id:dailyId});await wait();};
+  const count=table=>db.prepare('SELECT count(*) n FROM '+table+' WHERE topic=?').get(dailyId).n;
+  feeds.identify=async()=>'';
+  let phase=0;
+  feeds.collect=async name=>{
+    if(name!=='GitHub') return {raw:0,rows:[]};
+    if(phase===2) throw Error('offline');
+    return {raw:1,until:phase<6?started+phase*10000:Date.now(),
+      rows:[{title:'demo '+phase,source:name,url:'https://example.org/demo/'+phase}]};
+  };
+  for(phase=1;phase<=5;phase++){
+    await refresh();
+    assert.equal(count('digest_parts'),1);
+    assert.equal(count('bulletins'),0);
+    assert.equal(count('notices'),0);
+  }
+  await refresh();
+  assert.equal(count('digest_parts'),0);
+  assert.equal(count('seen_links'),5);
+  db.prepare('DELETE FROM digest_editions WHERE topic=?').run(dailyId);
+  phase++;
+  await refresh();
+  await refresh();
+  assert.equal(count('seen_links'),6);
+  assert.equal(count('bulletins'),1);
+  assert.equal(count('notices'),1);
+  await desk.save({action:'removeTopic',id:dailyId});
+
+  const recommend=require('../src/recommend');
+  const plan=recommend.profile({title:'白板学习助手',query:'whiteboard'},'语音教学');
+  const candidates=[
+    {title:'demo/whiteboard',snippet:'',source:'GitHub'},
+    {title:'road planning whiteboard',snippet:'Design city streets and roads with others.',source:'GitHub'},
+    {title:'demo/tutor',snippet:'Voice tutor with shared whiteboard and stylus input',source:'GitHub'},
+  ];
+  for(const scores of [null,[0.99,0.95,0.8]]){
+    const ranked=recommend.rank(plan,candidates,scores);
+    assert.deepEqual(ranked.filter(r=>r.recommended).map(r=>r.title),['demo/tutor']);
+    assert(recommend.brief(ranked).includes('[1]'));
+    assert.equal(ranked.length,candidates.length);
+  }
+  const research=recommend.profile({title:'论文复现流程',query:'reproducibility'},'自动化验证');
+  const tools=recommend.rank(research,[
+    {title:'demo/fund',source:'GitHub',snippet:'Fixed income research toolkit with reproducible tests.'},
+    {title:'demo/papers',source:'GitHub',snippet:'Research toolkit for paper reproduction with executable checks.'},
+  ],[0.97,0.81]);
+  assert.deepEqual(tools.filter(r=>r.recommended).map(r=>r.title),['demo/papers']);
+  const idea=db.prepare("INSERT INTO topics(title,query,link,started) VALUES('白板学习助手','whiteboard','',?)")
+    .run(started).lastInsertRowid;
+  db.prepare('INSERT INTO note_topics VALUES(?,?,1,NULL)').run(idea,'[1,"missing.md"]');
+  const add=db.prepare("INSERT INTO bulletins(topic,stamp,kind,summary,refs) VALUES(?,?,'日报','old',?)");
+  const oldUrl='https://example.org/old';
+  const old=add.run(idea,Date.now(),'[{"url":"https://example.org/old","title":"old"}]').lastInsertRowid;
+  add.run(idea,Date.now(),'[{"url":"https://example.org/another","title":"another"}]');
+  watch.advance({id:idea},'GitHub',Date.now()-5000,true,'');
+  const queries=[];
+  recommend.semantic=async()=>null;
+  feeds.collect=async(name,params,from)=>{
+    if(name!=='GitHub')return {raw:0,rows:[]};
+    queries.push({from,phrases:params.phrases});
+    return {raw:1,rows:[{...candidates[2],url:'https://example.org/tutor'}]};
+  };
+  for(let i=0;i<2;i++){
+    await desk.save({action:'check',id:idea,replay:true});
+    await wait();
+  }
+  assert.equal(queries.length,2);
+  assert.equal(queries[0].from,started);
+  assert(queries[0].phrases.includes('AI tutor'));
+  const merged=desk.state().bulletins.filter(b=>b.topic===idea);
+  assert.equal(merged.length,1);
+  const refs=JSON.parse(merged[0].refs);
+  assert.equal(refs.length,3);
+  assert(refs[0].recommended);
+  assert.equal(refs.find(r=>r.url===oldUrl).reportId,old);
+  assert.equal(db.prepare('SELECT count(*) n FROM notices WHERE topic=?').get(idea).n,0);
   assert.equal(desk.state().reports.length,0);
   console.log('项目版本、清单、官方基线、匹配、去重、故障、反馈及到期判定通过');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{
