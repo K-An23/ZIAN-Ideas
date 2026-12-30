@@ -1745,7 +1745,9 @@ function renderNotesWorkspace(root) {
   const body = node(doc, 'div', '', 'obs-doc-body');
   const { fit, refit } = noteMeasurements(ws, canvas);
   const aside = node(ws, 'aside', '', 'obs-aside');
-  aside.hidden = true;
+  const defaultOpen = typeof window.innerWidth === 'number' ? window.innerWidth >= 1080 : false;
+  aside.hidden = !defaultOpen;
+  ws.classList?.toggle?.('has-outline', defaultOpen);
   const outline = node(aside, 'div', '', 'obs-aside-sec');
   const links = node(aside, 'div', '', 'obs-aside-sec');
   let lastHeadings = '';
@@ -1786,10 +1788,14 @@ function renderNotesWorkspace(root) {
     if (!headings.length) node(outline, 'small', '使用 # 标题自动生成章节目录');
     headings.forEach((h, index) => {
       const b = button(outline, h.text, () => {
+        for (const el of outline.querySelectorAll('.outline-item')) el.classList.remove('is-active');
+        b.classList.add('is-active');
         editor.jump(h, index);
-        if (window.innerWidth < 960) toggleOutline();
+        if (window.innerWidth < 1080) toggleOutline();
       }, 'outline-item');
-      b.style.paddingLeft = `${6 + (h.level - 1) * 11}px`;
+      b.dataset.level = String(h.level);
+      b.title = h.text;
+      b.style.paddingLeft = `${10 + (h.level - 1) * 12}px`;
     });
   }
 
@@ -1863,10 +1869,13 @@ function renderNotesWorkspace(root) {
   aa.title = '阅读纸色、字体与字号';
   function toggleOutline() {
     aside.hidden = !aside.hidden;
+    ws.classList?.toggle?.('has-outline', !aside.hidden);
     outlineBtn.setAttribute('aria-expanded', String(!aside.hidden));
     updateStatsAndOutline();
+    refit();
   }
   const outlineBtn = button(topbar, '大纲', toggleOutline, 'obs-icon-btn');
+  outlineBtn.setAttribute('aria-expanded', String(!aside.hidden));
   const more = button(topbar, '⋯', b => noteMenu(b, [
     { label: '重命名笔记', hint: 'F2', onClick: rename },
     { label: '在 Obsidian 中打开', onClick: () => window.open?.('obsidian://open?path=' + encodeURIComponent(cur.filepath)) },
@@ -2004,11 +2013,21 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
     });
   }
 
+  function scrollToTop(target, offset = 22) {
+    if (!target || !canvas) return;
+    const cRect = canvas.getBoundingClientRect?.();
+    const tRect = target.getBoundingClientRect?.();
+    if (cRect && tRect) {
+      canvas.scrollTop = Math.max(0, canvas.scrollTop + (tRect.top - cRect.top) - offset);
+    } else {
+      target.scrollIntoView?.({ block: 'start' });
+    }
+  }
   if (notesUi.mode === 'preview') {
     const read = node(body, 'div', '', 'md-render editorial-read');
     read.innerHTML = cur.body.trim() ? mdHtml(cur.body) : '<p class="sub">暂无正文，按 Ctrl+E 开始撰写。</p>';
     bindTasks(read, () => cur.body, text => { cur.body = text; changed(); });
-    return { jump: (_, index) => read.querySelectorAll('.md-h')[index]?.scrollIntoView({ block: 'start' }) };
+    return { jump: (_, index) => scrollToTop(read.querySelectorAll('.md-h')[index], 22) };
   }
 
   function focusAt(ta, pos) {
@@ -2271,7 +2290,8 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
         line += b.gap.split('\n').length - 1;
         const rows = b.raw.split('\n');
         if (h.line >= line && h.line < line + rows.length) {
-          edit(b, rows.slice(0, h.line - line + 1).join('\n').length);
+          edit(b, 0);
+          scrollToTop(b.row, 22);
           return;
         }
         line += rows.length - 1;
