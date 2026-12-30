@@ -66,17 +66,19 @@
     s = s.replace(/&lt;span\s+style=(?:&quot;|&#39;)color\s*:\s*(#[0-9a-fA-F]{3,8})\s*;?(?:&quot;|&#39;)&gt;([\s\S]*?)&lt;\/span&gt;/g,
       (_, color, inner) => `<span class="md-color" style="color:${color}">${inner}</span>`);
 
+    // 粗体 / 斜体 / 删除线（先于高亮/划线处理，避免 ==**粗体**...== 标签交叉截断）
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+    s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+
+    // 高亮 ==文本==（此时内部粗体/斜体已是 <strong>/<em>，可安全跨多个粗体词高亮）
+    s = s.replace(/==([^=\n]+)==/g, '<mark class="md-mark">$1</mark>');
+
     // 自由划线：仅允许无属性的 <u>...</u>（防 XSS）
     s = s.replace(/&lt;u&gt;([\s\S]*?)&lt;\/u&gt;/g, '<u class="md-underline">$1</u>');
 
     // 隐藏批注/分组元数据注释（在左侧高亮批注栏展示，正文阅读保持干净）
     s = s.replace(/&lt;!--\s*(?:gid:|note:)[\s\S]*?--&gt;/g, '');
-
-    // 粗体 / 斜体 / 删除线 / 高亮
-    s = s.replace(/==([^=\n]+)==/g, '<mark class="md-mark">$1</mark>');
-    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
-    s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
 
     // 还原行内代码
     s = s.replace(/\u0000C(\d+)\u0000/g, (_, i) => codes[Number(i)]);

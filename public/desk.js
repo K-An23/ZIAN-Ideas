@@ -2348,7 +2348,22 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
         const hay = stripped.join('');
         const hit = hay.indexOf(textToFind);
         if (hit === -1) return null;
-        return [map[hit], map[hit + textToFind.length - 1] + 1];
+        let s = map[hit];
+        let e = map[hit + textToFind.length - 1] + 1;
+        // 如果选区边界紧贴行内粗体/删除线标记（如 **Fireworks**），自动向外扩包以保持配对
+        while (s >= 2 && (src.slice(s - 2, s) === '**' || src.slice(s - 2, s) === '~~')) {
+          const innerSlice = src.slice(s, e);
+          const m = src.slice(s - 2, s);
+          if (innerSlice.includes(m)) s -= 2;
+          else break;
+        }
+        while (e + 2 <= src.length && (src.slice(e, e + 2) === '**' || src.slice(e, e + 2) === '~~')) {
+          const innerSlice = src.slice(s, e);
+          const m = src.slice(e, e + 2);
+          if (innerSlice.includes(m)) e += 2;
+          else break;
+        }
+        return [s, e];
       }
 
       if (segments.length > 1) {
