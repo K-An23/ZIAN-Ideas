@@ -4,6 +4,7 @@
 const {setTimeout: sleep}=require('node:timers/promises');
 const help=`ZIAN-Ideas | node bin/cli.js COMMAND
   status                     服务版本、调度与调研状态
+  doctor                     诊断服务可达性、端口与本机数据库只读状态
   projects                   项目清单
   project readme ID          读取登记项目的 README 正文、文件信息与截断状态
   topics                     热点与想法的来源进度
@@ -64,6 +65,21 @@ async function run(args) {
   const [cmd,arg,...rest]=args;
   if(!cmd||cmd==='--help'||cmd==='help')return console.log(help);
   const output=data=>console.log(JSON.stringify(data));
+  if(cmd==='doctor' && args.length===1){
+    const fs=require('node:fs'), path=require('node:path');
+    const dbPath=path.join(__dirname,'..','data','zian.db');
+    const notesDir=path.join(__dirname,'..','data','notes');
+    const dbExists=fs.existsSync(dbPath);
+    const notesExists=fs.existsSync(notesDir);
+    let server={ok:false,port:+port};
+    try{
+      const s=await desk();
+      server={ok:true,port:+port,version:s.appVersion,topics:s.topics.length,projects:s.projects.length,busy:s.topics.filter(t=>t.busy).length};
+    }catch(e){server.error=e.cause?.code||e.message;}
+    const result={ok:server.ok&&dbExists,server,db:{path:dbPath,exists:dbExists},notes:{path:notesDir,exists:notesExists}};
+    if(!server.ok)process.exitCode=1;
+    return output(result);
+  }
   if(cmd==='project' && arg==='readme' && rest.length===1){
     const projectId=id(rest[0]);
     const data=await request('/api/projects/'+projectId+'/readme');
