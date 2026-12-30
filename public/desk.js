@@ -54,6 +54,9 @@ const notesUi = {
   edFont: (() => { try { return localStorage.getItem('zian-ed-font') || 'serif'; } catch { return 'serif'; } })(),
   edFontSize: (() => { try { const v = Number(localStorage.getItem('zian-ed-font-size')); return Number.isFinite(v) && v >= 14 && v <= 22 ? v : 16.5; } catch { return 16.5; } })(),
   edColor: (() => { try { return localStorage.getItem('zian-ed-color') || ''; } catch { return ''; } })(),
+  asideTab: (() => { try { const v = localStorage.getItem('zian-aside-tab'); return v === 'marks' || v === 'outline' ? v : 'outline'; } catch { return 'outline'; } })(),
+  asideSearchOpen: false,
+  asideQuery: '',
   scrollByNote: (() => {
     try {
       const raw = JSON.parse(localStorage.getItem('zian-note-scrolls') || '{}');
@@ -1900,12 +1903,93 @@ function renderNotesWorkspace(root) {
   const defaultOpen = typeof window.innerWidth === 'number' ? window.innerWidth >= 1080 : false;
   aside.hidden = !defaultOpen;
   ws.classList?.toggle?.('has-outline', defaultOpen);
+
+  // Zotero 风格图标切换栏：批注与高亮 / 文档大纲 / 搜索
+  const asideTabs = node(aside, 'div', '', 'obs-aside-tabs');
+  asideTabs.setAttribute('role', 'tablist');
+  asideTabs.setAttribute('aria-label', '侧栏视图');
+  const svgIcon = (parent, pathD) => {
+    const ns = 'http://www.w3.org/2000/svg';
+    const s = document.createElementNS(ns, 'svg');
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.setAttribute('aria-hidden', 'true');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', pathD);
+    s.append(p);
+    parent.append(s);
+  };
+  const tabMarks = button(asideTabs, '', () => switchAsideTab('marks'), 'aside-tab-btn');
+  tabMarks.setAttribute('role', 'tab');
+  tabMarks.title = '高亮与批注';
+  tabMarks.setAttribute('aria-label', '高亮与批注');
+  svgIcon(tabMarks, 'M6 4h9l4 4v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm8 0v5h5M8 13h8M8 17h5');
+  const marksBadge = node(tabMarks, 'span', '', 'aside-tab-count');
+  marksBadge.hidden = true;
+
+  const tabOutline = button(asideTabs, '', () => switchAsideTab('outline'), 'aside-tab-btn');
+  tabOutline.setAttribute('role', 'tab');
+  tabOutline.title = '文档大纲';
+  tabOutline.setAttribute('aria-label', '文档大纲');
+  svgIcon(tabOutline, 'M4 6h2M9 6h11M4 12h2M9 12h11M4 18h2M9 18h11');
+
+  const searchWrap = node(aside, 'div', '', 'aside-search-box');
+  searchWrap.hidden = !notesUi.asideSearchOpen;
+  const searchInput = node(searchWrap, 'input');
+  searchInput.type = 'search';
+  searchInput.placeholder = '筛选大纲或批注…';
+  searchInput.setAttribute('aria-label', searchInput.placeholder);
+  searchInput.value = notesUi.asideQuery;
+
+  const tabSearch = button(asideTabs, '', () => {
+    notesUi.asideSearchOpen = !notesUi.asideSearchOpen;
+    searchWrap.hidden = !notesUi.asideSearchOpen;
+    tabSearch.classList.toggle('active', notesUi.asideSearchOpen);
+    if (notesUi.asideSearchOpen) searchInput.focus();
+    else if (notesUi.asideQuery) {
+      notesUi.asideQuery = '';
+      searchInput.value = '';
+      lastHeadings = '';
+      lastMarks = '';
+      updateStatsAndOutline();
+    }
+  }, 'aside-tab-btn push');
+  tabSearch.title = '筛选当前侧栏';
+  tabSearch.setAttribute('aria-label', '筛选当前侧栏');
+  svgIcon(tabSearch, 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm9 16-4.35-4.35');
+  tabSearch.classList.toggle('active', notesUi.asideSearchOpen);
+
   const marksSec = node(aside, 'div', '', 'obs-aside-sec');
   const outline = node(aside, 'div', '', 'obs-aside-sec');
   const links = node(aside, 'div', '', 'obs-aside-sec');
   let lastHeadings = '';
   let lastMarks = '';
   let editor;
+
+  function applyAsideTab() {
+    const isMarks = notesUi.asideTab === 'marks';
+    tabMarks.classList.toggle('active', isMarks);
+    tabMarks.setAttribute('aria-selected', String(isMarks));
+    tabOutline.classList.toggle('active', !isMarks);
+    tabOutline.setAttribute('aria-selected', String(!isMarks));
+    marksSec.hidden = !isMarks;
+    outline.hidden = isMarks;
+    links.hidden = !isMarks;
+  }
+  function switchAsideTab(tab) {
+    notesUi.asideTab = tab;
+    try { localStorage.setItem('zian-aside-tab', tab); } catch {}
+    applyAsideTab();
+    lastHeadings = '';
+    lastMarks = '';
+    updateStatsAndOutline();
+  }
+  searchInput.oninput = () => {
+    notesUi.asideQuery = searchInput.value;
+    lastHeadings = '';
+    lastMarks = '';
+    updateStatsAndOutline();
+  };
+  applyAsideTab();
 
   const noteKey = `${cur.tagId}::${cur.relPath}`;
   let scrollPersistTimer = null;
@@ -1957,13 +2041,17 @@ function renderNotesWorkspace(root) {
       (tasks.length ? ` · 待办 ${tasks.filter(s => /\[x\]/i.test(s)).length}/${tasks.length}` : '');
     if (stats.textContent !== text) stats.textContent = text;
     if (aside.hidden) return;
-    const marks = window.ZianMarkdown.extractHighlights?.(raw) || [];
-    const markSig = JSON.stringify(marks.map(m => [m.kind, m.text, m.note, m.start, m.end]));
+    const q = (notesUi.asideQuery || '').trim().toLowerCase();
+    const allMarks = window.ZianMarkdown.extractHighlights?.(raw) || [];
+    marksBadge.textContent = String(allMarks.length);
+    marksBadge.hidden = allMarks.length === 0;
+    const marks = q ? allMarks.filter(m => m.text.toLowerCase().includes(q) || (m.note || '').toLowerCase().includes(q)) : allMarks;
+    const markSig = JSON.stringify([q, marks.map(m => [m.kind, m.text, m.note, m.start, m.end])]);
     if (lastMarks !== markSig) {
       lastMarks = markSig;
       marksSec.replaceChildren();
       node(marksSec, 'div', `高亮与批注 (${marks.length})`, 'obs-aside-head');
-      if (!marks.length) node(marksSec, 'small', '选中文字可一键高亮或划线，在这里集中查看、加批注或一键清除。');
+      if (!marks.length) node(marksSec, 'small', q ? '没有匹配的批注或高亮。' : '选中文字可一键高亮或划线，在这里集中查看、加批注或一键清除。');
       marks.forEach(mk => {
         const card = node(marksSec, 'div', '', 'mark-card' + (mk.kind === 'underline' ? ' is-underline' : ''));
         const headRow = node(card, 'div', '', 'mark-card-head');
@@ -2040,13 +2128,14 @@ function renderNotesWorkspace(root) {
         renderNotePreview();
       });
     }
-    const headings = window.ZianMarkdown.extractHeadings(raw);
-    const signature = JSON.stringify(headings);
+    const allHeadings = window.ZianMarkdown.extractHeadings(raw);
+    const headings = q ? allHeadings.filter(h => h.text.toLowerCase().includes(q)) : allHeadings;
+    const signature = JSON.stringify([q, headings]);
     if (lastHeadings === signature) return;
     lastHeadings = signature;
     outline.replaceChildren();
     node(outline, 'div', '文档大纲', 'obs-aside-head');
-    if (!headings.length) node(outline, 'small', '使用 # 标题自动生成章节目录');
+    if (!headings.length) node(outline, 'small', q ? '没有匹配的章节标题。' : '使用 # 标题自动生成章节目录');
     headings.forEach((h, index) => {
       const b = button(outline, h.text, () => {
         for (const el of outline.querySelectorAll('.outline-item')) el.classList.remove('is-active');
