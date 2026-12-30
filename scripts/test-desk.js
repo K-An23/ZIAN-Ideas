@@ -121,6 +121,9 @@ const wait=async()=>{
       remoteUrl:'https://github.com/K-An23/PlainToPush'
     })).syncResult;
     assert(syncOut.status.includes('推送'));
+    const generatedLicense=fs.readFileSync(path.join(plainProj,'LICENSE'),'utf8');
+    assert(generatedLicense.includes('MIT License') && generatedLicense.includes('K-An23'));
+    assert.equal(execFileSync('git',['-C',bareRemote,'show','main:LICENSE'],{encoding:'utf8'}),generatedLicense);
     const again = await desk.save({action:'gitSync',id:p2.id,remoteUrl:'https://github.com/K-An23/PlainToPush'});
     assert(again.syncResult.status.includes('远端已是最新'));
     assert.equal(syncOut.github,'https://github.com/K-An23/PlainToPush');
@@ -222,6 +225,9 @@ const wait=async()=>{
 
     const pUnrel=await desk.save({action:'project',location:localIndep});
     process.env.ZIAN_TEST_GIT_REMOTE=unrelatedRemote;
+    await assert.rejects(desk.save({action:'gitSync',id:pUnrel.id,remoteUrl:'https://github.com/K-An23/ClipLeafSim'}), /远端已有许可证/);
+    assert(!fs.existsSync(path.join(localIndep,'LICENSE')));
+    fs.writeFileSync(path.join(localIndep,'LICENSE'),'MIT License\n','utf8');
     const unrelSync=(await desk.save({
       action:'gitSync',id:pUnrel.id,commitMessage:'chore: add VERSION',
       remoteUrl:'https://github.com/K-An23/ClipLeafSim'
@@ -229,6 +235,7 @@ const wait=async()=>{
     assert.equal(unrelSync.autoCommitted,true);
     assert.equal(unrelSync.integratedMode,'merged-ours');
     assert(fs.existsSync(path.join(localIndep,'LICENSE')),'应保留远端独有 LICENSE 文件');
+    assert.equal(fs.readFileSync(path.join(localIndep,'LICENSE'),'utf8'),'MIT License\n');
     assert(fs.readFileSync(path.join(localIndep,'README.md'),'utf8').includes('v1.4.0 Latest'),'冲突文件应以本地最新代码为准');
     assert.equal(fs.readFileSync(path.join(localIndep,'app.ico'))[1],7,'二进制冲突应保留本地最新版本');
     await desk.save({action:'removeProject',id:pUnrel.id});

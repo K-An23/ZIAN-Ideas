@@ -685,6 +685,12 @@ function detectPrivacyRisks(dir, relFiles) {
   return warnings;
 }
 
+function licenseFiles(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true })
+    .filter((e) => (e.isFile() || e.isSymbolicLink()) && /^(?:licen[sc]e|copying)(?:[._-].*)?$/i.test(e.name))
+    .map((e) => e.name);
+}
+
 function previewGitSync(projectId) {
   const p = db.prepare('SELECT * FROM projects WHERE id=?').get(Number(projectId) || 0);
   if (!p) throw Error('项目不存在');
@@ -731,6 +737,7 @@ function previewGitSync(projectId) {
     tokenSet: ghCfg.tokenSet,
     defaultVisibility: ghCfg.defaultVisibility,
     hasGitignore: fs.existsSync(path.join(dir, '.gitignore')),
+    licenseFiles: licenseFiles(dir),
     changedCount: changedFiles.length,
     changedFiles: changedFiles.slice(0, 40),
     unpushedCount: unpushedCommits.length,
@@ -794,6 +801,42 @@ async function syncProjectToGithub(b) {
     throw Error('当前仓库处于游离 HEAD 状态（不在具体分支上），请先切换到目标分支后再同步');
   }
 
+  // 已关联的远端可能有本地尚未拉取的许可证，不能用新文件覆盖它。
+  const existingLicenses = licenseFiles(dir);
+  if (existingLicenses.length && existingLicenses.every((name) => gitSyncCmd(dir, ['check-ignore', name]))) {
+    throw Error('项目许可证被 Git 忽略，请调整 .gitignore 后重试');
+  }
+  const existingTarget = normalizeGithubUrl(b.remoteUrl) || readGitMeta(dir, { bypassCache: true }).github || normalizeGithubUrl(p.github);
+  if (!existingLicenses.length && existingTarget) {
+    const slug = existingTarget.replace('https://github.com/', '');
+    const token = store.getSettingString('githubToken', '');
+    let entries;
+    try {
+      if (process.env.ZIAN_TEST_GIT_REMOTE) {
+        const remote = process.env.ZIAN_TEST_GIT_REMOTE;
+        const refs = execFileSync('git', ['-C', remote, 'show-ref', '--heads'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+        entries = refs ? execFileSync('git', ['-C', remote, 'ls-tree', '--name-only', branch], { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/).filter(Boolean).map((name) => ({ name })) : [];
+      } else {
+        entries = await githubApiRequest('GET', `/repos/${slug}/contents?ref=${encodeURIComponent(branch)}`, null, token);
+      }
+    } catch (err) {
+      if (process.env.ZIAN_TEST_GIT_REMOTE && err.status === 1 && !err.stdout && !err.stderr) entries = [];
+      else if (err.httpCode === 409 && /empty/i.test(err.message)) entries = [];
+      else if (err.httpCode === 404 || err.httpCode === 409) throw Error('无法确认远端分支是否已有许可证，请先核对远端并同步许可证到本地');
+      else throw err;
+    }
+    if (!Array.isArray(entries)) throw Error('无法核对远端许可证，请稍后重试');
+    if (entries.some((e) => /^(?:licen[sc]e|copying)(?:[._-].*)?$/i.test(e.name))) {
+      throw Error('远端已有许可证而本地没有，请先将远端许可证同步到本地后重试');
+    }
+  }
+  if (!existingLicenses.length) {
+    if (b.commitChanges === false) throw Error('项目缺少许可证，请允许同步前提交以添加 MIT 许可证');
+    const text = `MIT License\n\nCopyright (c) ${new Date().getFullYear()} K-An23\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the "Software"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n`;
+    fs.writeFileSync(path.join(dir, 'LICENSE'), text, { encoding: 'utf8', flag: 'wx' });
+    if (gitSyncCmd(dir, ['check-ignore', 'LICENSE'])) throw Error('LICENSE 被 Git 忽略，请调整 .gitignore 后重试');
+  }
+
   // 2) 若当前分支还有本地未提交改动，同步前默认先暂存并提交（仅显式传 commitChanges === false 时跳过）
   const shouldCommit = b.commitChanges !== false;
   const dirtyLines = gitPorcelainLines(dir);
@@ -846,8 +889,7 @@ async function syncProjectToGithub(b) {
       if (created.owner?.login) store.setSettingString('github.owner', created.owner.login);
     } catch (err) {
       if (err.httpCode === 422 && /already exists/i.test(err.message)) {
-        const me = await githubApiRequest('GET', '/user', null, token);
-        targetGithub = `https://github.com/${me.login}/${repoName}`;
+        throw Error('同名远端仓库已存在，请先关联并核对其许可证后重试');
       } else {
         throw err;
       }

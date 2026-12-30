@@ -528,6 +528,10 @@ async function openGitSyncModal(project) {
   );
   el('save').textContent = '🚀 立即同步到 GitHub';
 
+  node(box, 'p', preview.licenseFiles?.length
+    ? `保留项目现有许可证：${preview.licenseFiles.join('、')}`
+    : '项目缺少许可证，同步时将添加 MIT 许可证（版权所有者 K-An23）。', 'sub');
+
   const statusLine = node(box, 'div', '', 'detect-banner');
   node(statusLine, 'span', preview.hasGit ? `分支: ${preview.branch}${preview.headSha ? ' @ ' + preview.headSha : '（尚无提交）'}` : '尚未初始化独立 Git 仓库', 'pill ' + (preview.hasGit ? '' : 'warm'));
   node(statusLine, 'span', preview.changedCount > 0 ? `未提交改动: ${preview.changedCount} 项（同步前将先提交）` : '未提交文件: 0', 'pill ' + (preview.changedCount > 0 ? 'warm' : 'muted'));
@@ -3188,7 +3192,7 @@ function renderBatchBar(visibleItems) {
 
     button(actWrap, '☁️ 批量同步已关联 GitHub', async () => {
       if (!ids.length) throw Error('请先勾选项目');
-      if (!confirm(`将对选中的 ${ids.length} 个项目中已关联 GitHub 远端的仓库执行同步（若当前分支有本地未提交改动将先自动提交，远端有新提交时自动拉取整合后再推送），确认继续？`)) return;
+      if (!confirm(`将同步选中的 ${ids.length} 个项目中已关联 GitHub 的仓库。缺少许可证的项目将添加 MIT 许可证（K-An23），已有许可证予以保留；本地改动将先自动提交，远端新提交将先整合。确认继续？`)) return;
       const r = await action({ action: 'batchProjects', op: 'gitPush', ids });
       const okN = (r.results || []).filter((x) => x.ok).length;
       const failList = (r.results || []).filter((x) => !x.ok).map((x) => `${x.title}: ${x.detail}`).slice(0, 3);
