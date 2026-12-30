@@ -516,7 +516,23 @@ a:hover { text-decoration: underline; }
   border-color: rgba(31, 92, 72, 0.32);
   text-decoration: underline;
 }
-.md-mark { background: #ffe999; padding: 1px 4px; border-radius: 4px; }
+.md-mark { background: #ffe999; padding: 1px 4px; border-radius: 4px; color: inherit; }
+.md-underline { text-decoration: underline; text-decoration-color: #1f5c48; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+@keyframes markFlash {
+  0% { background: rgba(255, 224, 110, 0.52); }
+  100% { background: transparent; }
+}
+.mark-flash { border-radius: 8px; animation: markFlash 1.15s ease-out; }
+.mark-item {
+  display: block; width: 100%; text-align: left; border: 0; background: transparent;
+  padding: 6px 9px 6px 11px; border-radius: 8px; margin-bottom: 4px;
+  font-size: 12px; line-height: 1.48; color: var(--ed-ink-2);
+  border-left: 2.5px solid #e6b830; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.mark-item.is-underline { border-left-color: #2a7258; }
+.mark-item:hover { background: rgba(31, 92, 72, 0.06); color: var(--ed-ink); }
 .md-table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13px; }
 .md-table th, .md-table td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
 .md-table th { background: var(--surface-soft); }

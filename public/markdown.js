@@ -66,6 +66,9 @@
     s = s.replace(/&lt;span\s+style=(?:&quot;|&#39;)color\s*:\s*(#[0-9a-fA-F]{3,8})\s*;?(?:&quot;|&#39;)&gt;([\s\S]*?)&lt;\/span&gt;/g,
       (_, color, inner) => `<span class="md-color" style="color:${color}">${inner}</span>`);
 
+    // 自由划线：仅允许无属性的 <u>...</u>（防 XSS）
+    s = s.replace(/&lt;u&gt;([\s\S]*?)&lt;\/u&gt;/g, '<u class="md-underline">$1</u>');
+
     // 粗体 / 斜体 / 删除线 / 高亮
     s = s.replace(/==([^=\n]+)==/g, '<mark class="md-mark">$1</mark>');
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
@@ -426,7 +429,11 @@
       if (b.kind === 'heading') {
         const m = b.raw.match(/^(#{1,6})\s+(.*)$/);
         if (m) {
-          const clean = m[2].replace(/[*_~`=]/g, '').replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t, a) => a || t).trim();
+          const clean = m[2]
+            .replace(/<\/?(?:u|span)(?:\s+[^>]*)?>/gi, '')
+            .replace(/[*_~`=]/g, '')
+            .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t, a) => a || t)
+            .trim();
           if (clean) out.push({ level: m[1].length, text: clean, blockIndex: idx, line: b.startLine });
         }
       }
@@ -434,5 +441,30 @@
     return out;
   }
 
-  global.ZianMarkdown = { renderMarkdown, renderInline, safeUrl, splitConclusion, splitBlocks, extractHeadings, escapeHtml: esc };
+  /** 提取正文中的高亮（==...==）与自由划线（<u>...</u>），跳过代码块 */
+  function extractHighlights(src) {
+    const out = [];
+    const blocks = splitBlocks(src);
+    for (const b of blocks) {
+      if (b.kind === 'code') continue;
+      const lines = b.raw.split('\n');
+      lines.forEach((ln, offset) => {
+        const lineNo = b.startLine + offset;
+        const hits = [];
+        for (const m of ln.matchAll(/==([^=\n]+)==/g)) {
+          const text = m[1].trim();
+          if (text) hits.push({ index: m.index, kind: 'mark', text, line: lineNo });
+        }
+        for (const m of ln.matchAll(/<u>([\s\S]*?)<\/u>/g)) {
+          const text = m[1].replace(/\n/g, ' ').trim();
+          if (text) hits.push({ index: m.index, kind: 'underline', text, line: lineNo });
+        }
+        hits.sort((a, c) => a.index - c.index);
+        for (const h of hits) out.push({ kind: h.kind, text: h.text, line: h.line });
+      });
+    }
+    return out;
+  }
+
+  global.ZianMarkdown = { renderMarkdown, renderInline, safeUrl, splitConclusion, splitBlocks, extractHeadings, extractHighlights, escapeHtml: esc };
 })(typeof window !== 'undefined' ? window : globalThis);

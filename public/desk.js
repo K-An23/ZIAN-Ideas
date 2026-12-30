@@ -36,6 +36,7 @@ let bannerInfo = null; // { text, kind: 'ok'|'warn', undoLabel?, onUndo? }
 // 未打开笔记时显示刊物，浏览顺序与编辑模式分别保存。
 const notesUi = {
   currentNote: null,
+  lastNoteRef: null,
   reader: null,
   ticket: 0,
   order: [],
@@ -51,6 +52,12 @@ const notesUi = {
   edFont: (() => { try { return localStorage.getItem('zian-ed-font') || 'serif'; } catch { return 'serif'; } })(),
   edFontSize: (() => { try { const v = Number(localStorage.getItem('zian-ed-font-size')); return Number.isFinite(v) && v >= 14 && v <= 22 ? v : 16.5; } catch { return 16.5; } })(),
   edColor: (() => { try { return localStorage.getItem('zian-ed-color') || ''; } catch { return ''; } })(),
+  scrollByNote: (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('zian-note-scrolls') || '{}');
+      return raw && typeof raw === 'object' ? raw : {};
+    } catch { return {}; }
+  })(),
   dirty: false,
   saveStatus: '已自动保存',
   saveTimer: null,
@@ -859,6 +866,7 @@ function resetReader() {
 
 async function backToShelf() {
   await flushNoteSave();
+  notesUi.lastNoteRef = null;
   resetReader();
   render();
 }
@@ -1265,6 +1273,18 @@ function ensureSelectionFormatBar() {
   mk('B', '加粗 (**文本**)', (ta, m) => { toggleWrapSelection(ta, '**', '重点'); m(); });
   mk('I', '斜体 (*文本*)', (ta, m) => { toggleWrapSelection(ta, '*', '斜体'); m(); });
   mk('高亮', '高亮 (==文本==)', (ta, m) => { toggleWrapSelection(ta, '==', '高亮'); m(); });
+  mk('划线', '划线 (<u>文本</u>)', (ta, m) => {
+    const s = ta.selectionStart, e = ta.selectionEnd, val = ta.value;
+    if (s >= 3 && val.slice(s - 3, s) === '<u>' && val.slice(e, e + 4) === '</u>') {
+      ta.setRangeText(val.slice(s, e), s - 3, e + 4, 'select');
+      ta.setSelectionRange(s - 3, e - 3);
+    } else {
+      const sel = val.slice(s, e) || '划线';
+      ta.setRangeText(`<u>${sel}</u>`, s, e, 'select');
+      ta.setSelectionRange(s + 3, s + 3 + sel.length);
+    }
+    m();
+  });
   const sep = document.createElement('span');
   sep.className = 'sf-sep';
   bar.append(sep);
@@ -1758,10 +1778,36 @@ function renderNotesWorkspace(root) {
   const defaultOpen = typeof window.innerWidth === 'number' ? window.innerWidth >= 1080 : false;
   aside.hidden = !defaultOpen;
   ws.classList?.toggle?.('has-outline', defaultOpen);
+  const marksSec = node(aside, 'div', '', 'obs-aside-sec');
   const outline = node(aside, 'div', '', 'obs-aside-sec');
   const links = node(aside, 'div', '', 'obs-aside-sec');
   let lastHeadings = '';
+  let lastMarks = '';
   let editor;
+
+  const noteKey = `${cur.tagId}::${cur.relPath}`;
+  let scrollPersistTimer = null;
+  function saveNoteScroll(top) {
+    const y = Math.max(0, Math.round(top || 0));
+    notesUi.scrollByNote[noteKey] = y;
+    clearTimeout(scrollPersistTimer);
+    scrollPersistTimer = setTimeout(() => {
+      try {
+        const keys = Object.keys(notesUi.scrollByNote);
+        if (keys.length > 80) {
+          for (const k of keys.slice(0, keys.length - 80)) delete notesUi.scrollByNote[k];
+        }
+        localStorage.setItem('zian-note-scrolls', JSON.stringify(notesUi.scrollByNote));
+      } catch {}
+    }, 180);
+  }
+  function restoreNoteScroll() {
+    const y = Number(notesUi.scrollByNote[noteKey] || 0);
+    if (y > 0) canvas.scrollTop = y;
+  }
+  canvas.onscroll = () => {
+    if (notesUi.currentNote === cur) saveNoteScroll(canvas.scrollTop);
+  };
 
   function syncTitle() {
     if (title.value !== cur.title) title.value = cur.title;
@@ -1789,6 +1835,21 @@ function renderNotesWorkspace(root) {
       (tasks.length ? ` · 待办 ${tasks.filter(s => /\[x\]/i.test(s)).length}/${tasks.length}` : '');
     if (stats.textContent !== text) stats.textContent = text;
     if (aside.hidden) return;
+    const marks = window.ZianMarkdown.extractHighlights?.(raw) || [];
+    const markSig = JSON.stringify(marks);
+    if (lastMarks !== markSig) {
+      lastMarks = markSig;
+      marksSec.replaceChildren();
+      node(marksSec, 'div', `高亮与划线 (${marks.length})`, 'obs-aside-head');
+      if (!marks.length) node(marksSec, 'small', '选中文字可一键高亮或划线，标记会集中显示在这里。');
+      marks.forEach(mk => {
+        const b = button(marksSec, mk.text, () => {
+          editor.jump({ line: mk.line, text: mk.text, highlight: true }, -1);
+          if (window.innerWidth < 1080) toggleOutline();
+        }, 'mark-item' + (mk.kind === 'underline' ? ' is-underline' : ''));
+        b.title = (mk.kind === 'underline' ? '划线：' : '高亮：') + mk.text;
+      });
+    }
     const headings = window.ZianMarkdown.extractHeadings(raw);
     const signature = JSON.stringify(headings);
     if (lastHeadings === signature) return;
@@ -1996,6 +2057,8 @@ function renderNotesWorkspace(root) {
   syncTitle();
   switchMode(notesUi.mode);
   updateStatsAndOutline();
+  restoreNoteScroll();
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restoreNoteScroll);
 }
 
 function renderNoteBody(body, cur, canvas, fit, changed, title) {
@@ -2026,7 +2089,22 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
     const read = node(body, 'div', '', 'md-render editorial-read');
     read.innerHTML = cur.body.trim() ? mdHtml(cur.body) : '<p class="sub">暂无正文，按 Ctrl+E 开始撰写。</p>';
     bindTasks(read, () => cur.body, text => { cur.body = text; changed(); });
-    return { jump: (_, index) => scrollToTop(read.querySelectorAll('.md-h')[index], 22) };
+    return {
+      jump: (h, index) => {
+        if (h?.highlight && h.text) {
+          const hits = [...read.querySelectorAll('.md-mark, .md-underline')];
+          const hit = hits.find(el => (el.textContent || '').trim() === h.text) || hits[0];
+          if (hit) {
+            scrollToTop(hit, 28);
+            hit.classList.remove('mark-flash');
+            void hit.offsetWidth;
+            hit.classList.add('mark-flash');
+            return;
+          }
+        }
+        scrollToTop(read.querySelectorAll('.md-h')[index], 22);
+      },
+    };
   }
 
   function focusAt(ta, pos) {
@@ -2289,8 +2367,16 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
         line += b.gap.split('\n').length - 1;
         const rows = b.raw.split('\n');
         if (h.line >= line && h.line < line + rows.length) {
-          edit(b, 0);
-          scrollToTop(b.row, 22);
+          if (h.highlight) {
+            collapse();
+            scrollToTop(b.row, 28);
+            b.row.classList.remove('mark-flash');
+            void b.row.offsetWidth;
+            b.row.classList.add('mark-flash');
+          } else {
+            edit(b, 0);
+            scrollToTop(b.row, 22);
+          }
           return;
         }
         line += rows.length - 1;
@@ -3327,6 +3413,14 @@ async function route() {
     if (page === 'ideas') {
       try { await flushNoteSave(); }
       catch { location.hash = 'ideas'; return; }
+      if (notesUi.currentNote) {
+        const curScroll = el('view')?.querySelector?.('.obs-canvas-scroll')?.scrollTop;
+        if (typeof curScroll === 'number') {
+          notesUi.scrollByNote[`${notesUi.currentNote.tagId}::${notesUi.currentNote.relPath}`] = Math.max(0, Math.round(curScroll));
+          try { localStorage.setItem('zian-note-scrolls', JSON.stringify(notesUi.scrollByNote)); } catch {}
+        }
+        notesUi.lastNoteRef = { tagId: notesUi.currentNote.tagId, relPath: notesUi.currentNote.relPath };
+      }
       resetReader();
     }
     exitBatchMode();
@@ -3359,6 +3453,10 @@ async function route() {
   if (bootstrapped) render();
   try {
     await refresh();
+    if (page === 'ideas' && !notesUi.currentNote && notesUi.lastNoteRef) {
+      const ref = notesUi.lastNoteRef;
+      await openNoteByRef(ref.tagId, ref.relPath);
+    }
     if (returning && page === 'projects' && !readmeId) {
       window.scrollTo(0, projectScroll);
       document.querySelector(`.readme-link[href="#projects/${previous}/readme"]`)?.focus({ preventScroll: true });
