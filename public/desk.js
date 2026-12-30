@@ -1958,18 +1958,78 @@ function renderNotesWorkspace(root) {
     if (stats.textContent !== text) stats.textContent = text;
     if (aside.hidden) return;
     const marks = window.ZianMarkdown.extractHighlights?.(raw) || [];
-    const markSig = JSON.stringify(marks);
+    const markSig = JSON.stringify(marks.map(m => [m.kind, m.text, m.note, m.start, m.end]));
     if (lastMarks !== markSig) {
       lastMarks = markSig;
       marksSec.replaceChildren();
-      node(marksSec, 'div', `高亮与划线 (${marks.length})`, 'obs-aside-head');
-      if (!marks.length) node(marksSec, 'small', '选中文字可一键高亮或划线，标记会集中显示在这里。');
+      node(marksSec, 'div', `高亮与批注 (${marks.length})`, 'obs-aside-head');
+      if (!marks.length) node(marksSec, 'small', '选中文字可一键高亮或划线，在这里集中查看、加批注或一键清除。');
       marks.forEach(mk => {
-        const b = button(marksSec, mk.text, () => {
+        const card = node(marksSec, 'div', '', 'mark-card' + (mk.kind === 'underline' ? ' is-underline' : ''));
+        const headRow = node(card, 'div', '', 'mark-card-head');
+        const quote = button(headRow, mk.text, () => {
           editor.jump({ line: mk.line, text: mk.text, highlight: true }, -1);
           if (window.innerWidth < 1080) toggleOutline();
-        }, 'mark-item' + (mk.kind === 'underline' ? ' is-underline' : ''));
-        b.title = (mk.kind === 'underline' ? '划线：' : '高亮：') + mk.text;
+        }, 'mark-item');
+        quote.title = (mk.kind === 'underline' ? '点击定位划线：' : '点击定位高亮：') + mk.text;
+
+        const acts = node(headRow, 'div', '', 'mark-actions');
+        const noteBtn = button(acts, '✎', () => openNoteEditor(), 'mark-act-btn');
+        noteBtn.title = mk.note ? '编辑批注' : '添加批注';
+        noteBtn.setAttribute('aria-label', noteBtn.title);
+
+        const clearBtn = button(acts, '×', () => {
+          const norm = cur.body.replace(/\r\n?/g, '\n');
+          if (norm.slice(mk.start, mk.end).includes(mk.innerRaw)) {
+            const top = canvas.scrollTop;
+            cur.body = norm.slice(0, mk.start) + mk.innerRaw + norm.slice(mk.end);
+            lastMarks = '';
+            changed();
+            editor?.rerender?.();
+            canvas.scrollTop = top;
+          }
+        }, 'mark-act-btn danger');
+        clearBtn.title = '清除此条高亮/划线（保留原文）';
+        clearBtn.setAttribute('aria-label', clearBtn.title);
+
+        const noteSlot = node(card, 'div', '');
+        const renderNotePreview = () => {
+          noteSlot.replaceChildren();
+          if (mk.note) {
+            const p = node(noteSlot, 'p', mk.note, 'mark-note-text');
+            p.title = '点击编辑批注';
+            p.style.cursor = 'pointer';
+            p.onclick = openNoteEditor;
+          }
+        };
+        const openNoteEditor = () => {
+          noteSlot.replaceChildren();
+          const box = node(noteSlot, 'div', '', 'mark-note-editor');
+          const ta = node(box, 'textarea');
+          ta.placeholder = '写下你的批注或想法…';
+          ta.value = mk.note || '';
+          const btns = node(box, 'div', '', 'mark-note-editor-btns');
+          const save = () => {
+            const clean = ta.value.replace(/-->/g, '—>').trim();
+            const norm = cur.body.replace(/\r\n?/g, '\n');
+            const wrapped = mk.kind === 'mark' ? `==${mk.innerRaw}==` : `<u>${mk.innerRaw}</u>`;
+            const nextChunk = clean ? `${wrapped}<!-- note: ${clean} -->` : wrapped;
+            const top = canvas.scrollTop;
+            cur.body = norm.slice(0, mk.start) + nextChunk + norm.slice(mk.end);
+            lastMarks = '';
+            changed();
+            editor?.rerender?.();
+            canvas.scrollTop = top;
+          };
+          button(btns, '取消', renderNotePreview, 'ghost');
+          button(btns, '保存', save, 'primary');
+          ta.onkeydown = e => {
+            if (e.key === 'Escape') { e.preventDefault(); renderNotePreview(); }
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); save(); }
+          };
+          ta.focus();
+        };
+        renderNotePreview();
       });
     }
     const headings = window.ZianMarkdown.extractHeadings(raw);
@@ -2414,6 +2474,7 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
     };
     document.addEventListener?.('mousedown', onDocDown);
     return {
+      rerender: paintRead,
       jump: (h, index) => {
         if (h?.highlight && h.text) {
           const hits = [...read.querySelectorAll('.md-mark, .md-underline')];
@@ -2690,6 +2751,13 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
   };
   return {
     focus: () => edit(blocks[0], 0),
+    rerender: () => {
+      collapse();
+      for (const b of blocks) b.row.remove();
+      const next = parse(cur.body);
+      blocks.splice(0, blocks.length, ...next.parts);
+      for (const b of blocks) mount(b);
+    },
     jump(h) {
       let line = 0;
       for (const b of blocks) {

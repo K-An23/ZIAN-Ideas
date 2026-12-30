@@ -69,6 +69,9 @@
     // 自由划线：仅允许无属性的 <u>...</u>（防 XSS）
     s = s.replace(/&lt;u&gt;([\s\S]*?)&lt;\/u&gt;/g, '<u class="md-underline">$1</u>');
 
+    // 隐藏批注元数据注释（在左侧高亮批注栏展示，正文阅读保持干净）
+    s = s.replace(/&lt;!--\s*note:[\s\S]*?--&gt;/g, '');
+
     // 粗体 / 斜体 / 删除线 / 高亮
     s = s.replace(/==([^=\n]+)==/g, '<mark class="md-mark">$1</mark>');
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
@@ -441,26 +444,42 @@
     return out;
   }
 
-  /** 提取正文中的高亮（==...==）与自由划线（<u>...</u>），跳过代码块 */
+  /** 提取正文中的高亮（==...==）与自由划线（<u>...</u>）及其批注 <!-- note: ... -->，跳过代码块 */
   function extractHighlights(src) {
     const out = [];
-    const blocks = splitBlocks(src);
+    const textAll = String(src ?? '').replace(/\r\n?/g, '\n');
+    const blocks = splitBlocks(textAll);
+    const linesAll = textAll.split('\n');
+    const lineOffsets = [0];
+    for (let i = 0; i < linesAll.length; i++) {
+      lineOffsets.push(lineOffsets[i] + linesAll[i].length + 1);
+    }
     for (const b of blocks) {
       if (b.kind === 'code') continue;
       const lines = b.raw.split('\n');
       lines.forEach((ln, offset) => {
         const lineNo = b.startLine + offset;
+        const base = lineOffsets[lineNo] ?? 0;
         const hits = [];
-        for (const m of ln.matchAll(/==([^=\n]+)==/g)) {
-          const text = m[1].replace(/\*\*/g, '').trim();
-          if (text) hits.push({ index: m.index, kind: 'mark', text, line: lineNo });
+        const re = /(==([^=\n]+)==|<u>([\s\S]*?)<\/u>)(?:<!--\s*note:([\s\S]*?)-->)?/g;
+        for (const m of ln.matchAll(re)) {
+          const isMark = m[2] !== undefined;
+          const innerRaw = isMark ? m[2] : m[3];
+          const text = innerRaw.replace(/\*\*/g, '').replace(/\n/g, ' ').trim();
+          const note = m[4] ? m[4].trim() : '';
+          if (text) {
+            hits.push({
+              kind: isMark ? 'mark' : 'underline',
+              text,
+              innerRaw,
+              note,
+              line: lineNo,
+              start: base + m.index,
+              end: base + m.index + m[0].length,
+            });
+          }
         }
-        for (const m of ln.matchAll(/<u>([\s\S]*?)<\/u>/g)) {
-          const text = m[1].replace(/\*\*/g, '').replace(/\n/g, ' ').trim();
-          if (text) hits.push({ index: m.index, kind: 'underline', text, line: lineNo });
-        }
-        hits.sort((a, c) => a.index - c.index);
-        for (const h of hits) out.push({ kind: h.kind, text: h.text, line: h.line });
+        for (const h of hits) out.push(h);
       });
     }
     return out;
