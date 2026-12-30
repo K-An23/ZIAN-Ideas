@@ -238,6 +238,19 @@ async function handleApi(req, res, url) {
       return json(res,200,{changed:inbox.mark(body)});
     } catch (err) { return error(res,400,err.message); }
   }
+  if (p === '/api/video-notes') {
+    const video = require('./video-notes');
+    if (method === 'GET') return json(res, 200, { jobs: video.status() });
+    if (method !== 'POST') return error(res, 405, '方法不支持');
+    try {
+      const type = req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase();
+      if (type !== 'application/octet-stream' && type !== 'application/json') return error(res, 415, '输入格式不支持');
+      const params = type === 'application/json' ? await readBody(req) : Object.fromEntries(url.searchParams);
+      if (type === 'application/json' && params?.file) return error(res, 400, '请上传实际视频文件');
+      if (type === 'application/octet-stream' && !params.file) return error(res, 400, '缺少视频文件名');
+      return json(res, 202, { job: await video.submit(params, req) });
+    } catch (err) { return error(res, 400, err.message); }
+  }
   if (p === '/api/desk') {
     const desk = require('./desk');
     if (method === 'GET') return json(res,200,desk.state());

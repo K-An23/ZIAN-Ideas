@@ -1272,6 +1272,11 @@ section { border-top: 1px solid var(--border); padding: 15px 0; }
 .ref-hit { background: #fff2bf; }
 s { overflow-wrap: anywhere; color: var(--ink-3); }
 [hidden] { display: none !important; }
+#video-note-jobs:empty { display: none; }
+#video-note-jobs details { padding: 10px 14px; background: var(--surface-solid); border: 1px solid var(--border); border-radius: 12px; }
+#video-note-jobs summary { cursor: pointer; }
+.video-job { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding-top: 8px; overflow-wrap: anywhere; }
+.video-job button { text-align: left; }
 @media (max-width: 780px) {
   main { padding: 0 14px 60px; }
   .hero { flex-direction: column; align-items: flex-start; padding: 18px; }
@@ -1432,7 +1437,7 @@ s { overflow-wrap: anywhere; color: var(--ink-3); }
 <body>
 <main>
   <header>
-    <div class="brand-mark"><span class="brand-dot">🌱</span><span>ZIAN Ideas</span><span class="ver-pill" id="app-version">v0.6.1</span></div>
+    <div class="brand-mark"><span class="brand-dot">🌱</span><span>ZIAN Ideas</span><span class="ver-pill" id="app-version">v0.7.0</span></div>
     <nav id="tabs"></nav>
     <small id="date"></small>
     <div id="hot-actions" hidden></div>
@@ -1472,6 +1477,44 @@ s { overflow-wrap: anywhere; color: var(--ink-3); }
     <footer style="justify-content:flex-end;padding-top:12px;border-top:1px solid var(--border);margin-top:14px">
       <button type="button" id="cancel">取消</button>
       <button class="primary" id="save">保存</button>
+    </footer>
+  </form>
+</dialog>
+<dialog id="new-note-dialog" aria-labelledby="new-note-caption">
+  <form class="modal-shell">
+    <h2 id="new-note-caption">新建笔记</h2>
+    <label class="field-block">标题<input id="new-note-title" required maxlength="160"></label>
+    <label class="field-block">标签<select id="new-note-tag" required></select></label>
+    <small id="new-note-folder"></small>
+    <label class="field-block">内容来源
+      <select id="new-note-kind">
+        <option value="blank">空白笔记</option>
+        <option value="link">视频链接</option>
+        <option value="file">本地视频</option>
+      </select>
+    </label>
+    <label class="field-block" id="new-note-link-field" hidden>B 站公开视频链接
+      <input id="new-note-link" type="url" placeholder="https://www.bilibili.com/video/BV…">
+    </label>
+    <label class="field-block" id="new-note-file-field" hidden>视频文件（最大 1 GB）
+      <input id="new-note-file" type="file" accept=".mp4,.mov,.m4v,.mkv,.webm,.avi">
+    </label>
+    <div id="new-note-model" hidden>
+      <label class="field-block">成文通道
+        <select id="new-note-provider">
+          <option value="codebuddy">CodeBuddy</option>
+          <option value="deepseek">DeepSeek API</option>
+        </select>
+      </label>
+      <label class="field-block">模型 ID
+        <input id="new-note-model-id" maxlength="120" placeholder="留空使用现有配置">
+      </label>
+      <small id="new-note-model-info"></small>
+    </div>
+    <p class="danger" id="new-note-notice" role="status"></p>
+    <footer style="justify-content:flex-end">
+      <button type="button" id="new-note-cancel">取消</button>
+      <button class="primary" id="new-note-submit">创建笔记</button>
     </footer>
   </form>
 </dialog>

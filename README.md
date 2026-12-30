@@ -1,4 +1,4 @@
-# ZIAN Ideas · 0.6.2
+# ZIAN Ideas · 0.7.0
 
 ![使用示例记录的项目手册](docs/images/projects.png)
 
@@ -25,6 +25,16 @@
 同步完成后会核对远端分支的提交编号。提示会显示分支和短提交号，并自动淡出。若显示「远端已是最新」，本次没有新增提交。推送代码不会创建 GitHub Release。
 
 ## 想法
+
+「新建笔记」先填写标题和标签。打开了标签筛选时会自动带入该标签。选择「空白笔记」创建后进入编辑器，也可以选择「视频链接」或「本地视频」，让后台生成可编辑的 Markdown 文章。
+
+视频链接支持 B 站公开视频完整链接。本地文件支持 MP4、MOV、M4V、MKV、WebM 和 AVI，最大 1 GB。后台优先使用可取得的字幕，否则用 FFmpeg 和本机 SenseVoice 转写。成文可选 CodeBuddy 或 DeepSeek API，提交后在「视频整理记录」查看进度、错误及生成的笔记。
+
+CodeBuddy 使用本机 CLI 的登录状态，模型留空时沿用已配置的模型或 CodeBuddy 默认模型。DeepSeek 使用服务进程环境变量 `DEEPSEEK_API_KEY`，默认模型为 `deepseek-flash`，可用 `ZIAN_DEEPSEEK_MODEL` 或单次任务的模型 ID 覆盖。设置环境变量后需重新启动服务。所选通道会收到字幕或转写文本。
+
+视频转写依赖 FFmpeg、带 yt-dlp 与 FunASR 的 Python 环境，以及本地 SenseVoice 和 FSMN-VAD 模型。Windows 默认使用本机 agent Python 和 D 盘模型目录，可用 `ZIAN_VIDEO_PYTHON`、`ZIAN_FFMPEG`、`ZIAN_ASR_MODELS` 覆盖路径。CUDA 可用且空闲显存至少 3 GiB 时使用 GPU，否则使用 CPU。可用 `ZIAN_ASR_DEVICE` 指定设备。
+
+Agent 可运行 `node bin/cli.js video tags` 查看标签 ID，`node bin/cli.js video status` 查看进度，或用 `video link TAG TITLE URL [MODEL]`、`video file TAG TITLE PATH [MODEL]` 提交。命令末尾可加 `--provider deepseek`。
 
 进入「想法」先看刊物。按彩色标签筛选，用标题、路径或摘要搜索，也可以按最近更新或标题排序。点开卡片即可在纸面上编辑。底部的「上一篇 / 下一篇」沿用打开时的列表顺序，保存不会打乱翻篇顺序。按 `Ctrl+\` 可返回刊物，重新扫描磁盘。
 

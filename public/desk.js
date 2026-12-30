@@ -881,21 +881,145 @@ async function backToShelf() {
   render();
 }
 
-async function createNewNote(tagId, folder, title = '未命名笔记', focusTitle = true) {
+async function createNewNote(tagId, folder, title = '', confirmDetails = true) {
+  const cur = notesUi.currentNote;
+  const tags = state.noteTree?.tags || [];
+  tagId = tagId || notesUi.tag || cur?.tagId || tags[0]?.id;
+  if (!tags.length) return openTagEditModal();
+  folder = folder ?? (cur?.tagId === tagId ? cur.folder : '');
+  if (confirmDetails) return openNewNoteDialog(tags, tagId, folder, title);
+  return saveNewNote(tagId, folder, title);
+}
+
+async function saveNewNote(tagId, folder, title) {
   const ticket = ++notesUi.ticket;
   await flushNoteSave();
   if (ticket !== notesUi.ticket || page !== 'ideas') return;
-  const cur = notesUi.currentNote;
-  tagId = tagId || cur?.tagId || notesUi.tag || state.noteTree?.tags?.[0]?.id;
-  if (!tagId) return openTagEditModal();
-  folder = folder ?? (cur?.tagId === tagId ? cur.folder : '');
   const { note } = await action({ action: 'noteCreate', tagId, folder, title, body: '' }, false);
   if (ticket !== notesUi.ticket || page !== 'ideas') return;
   await flushNoteSave();
   if (ticket !== notesUi.ticket || page !== 'ideas') return;
   showNote(note, 'live', '新建笔记已落盘');
-  if (focusTitle) notesUi.reader.rename();
-  else notesUi.reader.focusBody();
+  notesUi.reader.focusBody();
+}
+
+function openNewNoteDialog(tags, tagId, folder, title) {
+  if (document.querySelector('dialog[open]')) return;
+  const dialog = el('new-note-dialog');
+  const form = dialog?.querySelector('form');
+  if (!form) return;
+  const titleInput = el('new-note-title');
+  const tagsInput = el('new-note-tag');
+  const kind = el('new-note-kind');
+  const source = el('new-note-link');
+  const video = el('new-note-file');
+  const notice = el('new-note-notice');
+  const save = el('new-note-submit');
+  const provider = el('new-note-provider');
+  const model = el('new-note-model-id');
+  form.reset();
+  tagsInput.replaceChildren();
+  for (const tag of tags) node(tagsInput, 'option', tag.name).value = tag.id;
+  tagsInput.value = tags.some(tag => tag.id === tagId) ? tagId : tags[0].id;
+  titleInput.value = title;
+  notice.textContent = '';
+  function update() {
+    source.required = kind.value === 'link';
+    video.required = kind.value === 'file';
+    el('new-note-link-field').hidden = !source.required;
+    el('new-note-file-field').hidden = !video.required;
+    el('new-note-model').hidden = kind.value === 'blank';
+    el('new-note-folder').textContent = tagsInput.value === tagId ? folder : '';
+    save.textContent = kind.value === 'blank' ? '创建笔记' : '开始整理';
+    const deepSeek = provider.value === 'deepseek';
+    model.placeholder = deepSeek ? '留空使用 DeepSeek 默认模型' : '留空使用现有配置';
+    el('new-note-model-info').textContent = deepSeek
+      ? '字幕或转写文本会发送到 DeepSeek API。需要配置 DEEPSEEK_API_KEY。'
+      : '字幕或转写文本会通过 CodeBuddy 生成文章。';
+  }
+  tagsInput.onchange = kind.onchange = update;
+  provider.onchange = () => { model.value = ''; update(); };
+  update();
+  dialog.oncancel = event => { if (save.disabled) event.preventDefault(); };
+  el('new-note-cancel').onclick = () => { if (!save.disabled) dialog.close(); };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    const title = titleInput.value.trim();
+    if (!title) { notice.textContent = '请输入标题。'; return; }
+    const target = { title, tagId: tagsInput.value, folder: tagsInput.value === tagId ? folder : '' };
+    save.disabled = true;
+    notice.textContent = '';
+    try {
+      if (kind.value === 'blank') {
+        await saveNewNote(target.tagId, target.folder, target.title);
+      } else {
+        target.model = model.value.trim();
+        target.provider = provider.value;
+        if (kind.value === 'file') {
+          const file = video.files[0];
+          if (file.size > 1024 ** 3) throw Error('视频文件超过 1 GB。');
+          notice.textContent = '正在上传到本机工作台…';
+          const params = new URLSearchParams({ ...target, file: file.name });
+          const response = await fetch('/api/video-notes?' + params, {
+            method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+          });
+          const data = await response.json();
+          if (!response.ok) throw Error(data.error);
+        } else {
+          const url = new URL(source.value.trim());
+          const part = url.searchParams.get('p');
+          url.search = /^\d+$/.test(part || '') ? '?p=' + part : '';
+          url.hash = '';
+          await api('/api/video-notes', 'POST', { ...target, link: url.href });
+        }
+        showBanner('视频已提交，后台整理完成后会保存为笔记');
+        loadVideoJobs();
+      }
+      dialog.close();
+    } catch (err) { notice.textContent = err.message; }
+    finally { save.disabled = false; }
+  };
+  dialog.showModal();
+  titleInput.focus();
+}
+
+let videoJobsLoading = false;
+let videoJobStates = new Map();
+async function loadVideoJobs() {
+  const slot = el('video-note-jobs');
+  if (!slot || videoJobsLoading) return;
+  videoJobsLoading = true;
+  try {
+    const { jobs } = await api('/api/video-notes');
+    const finished = jobs.some(job => job.state === 'done' && videoJobStates.get(job.id) === 'running');
+    videoJobStates = new Map(jobs.map(job => [job.id, job.state]));
+    if (finished && page === 'ideas' && !notesUi.currentNote) {
+      await action({ action: 'noteTree' });
+    }
+    const list = el('video-note-jobs');
+    if (!list) return;
+    const snapshot = JSON.stringify(jobs);
+    if (list.dataset.jobs === snapshot) return;
+    list.dataset.jobs = snapshot;
+    const expanded = list.querySelector('details')?.open;
+    list.replaceChildren();
+    if (!jobs.length) return;
+    const details = node(list, 'details');
+    details.open = expanded ?? jobs.some(job => job.state === 'running' || job.state === 'failed');
+    node(details, 'summary', jobs.some(job => job.state === 'running') ? '视频整理进行中' : '视频整理记录');
+    for (const job of jobs) {
+      const row = node(details, 'div', '', 'video-job');
+      if (job.state === 'done') button(row, job.title, () => openNoteByRef(job.tagId, job.relPath), 'ghost');
+      else node(row, 'strong', job.title);
+      node(row, 'small', job.detail);
+    }
+  } catch (err) {
+    if (slot.isConnected) {
+      delete slot.dataset.jobs;
+      slot.textContent = '视频整理状态暂不可用';
+    }
+  } finally { videoJobsLoading = false; }
 }
 
 async function moveNoteToTarget(note, toTagId, toFolder = '') {
@@ -1123,7 +1247,7 @@ function openQuickSwitcherModal() {
     filtered = allNotes.filter((n) => !q || `${n.title} ${n.tagName} ${n.relPath} ${n.snippet || ''}`.toLowerCase().includes(q));
     if (activeIdx >= filtered.length) activeIdx = Math.max(0, filtered.length - 1);
     if (!filtered.length) {
-      node(listBox, 'p', '未找到匹配笔记，按回车可直接用该标题新建笔记。', 'sub').style.padding = '10px';
+      node(listBox, 'p', '未找到匹配笔记，按回车可用该标题开始新建笔记。', 'sub').style.padding = '10px';
       return;
     }
     filtered.slice(0, Math.max(40, activeIdx + 1)).forEach((n, idx) => {
@@ -1156,7 +1280,7 @@ function openQuickSwitcherModal() {
       if (filtered[activeIdx]) {
         await openNoteByRef(filtered[activeIdx].tagId, filtered[activeIdx].relPath);
       } else if (qInput.value.trim()) {
-        await createNewNote('', '', qInput.value.trim(), false).catch(noteError);
+        await createNewNote('', '', qInput.value.trim()).catch(noteError);
       }
     }
   };
@@ -1593,6 +1717,8 @@ function renderShelf(ws, tags) {
   }, notesUi.batchMode ? 'primary' : 'soft');
   batchToggle.title = '批量移动或删除笔记';
   button(head, '＋ 新建笔记', () => createNewNote(), 'primary').title = '新建笔记 (Ctrl+N)';
+  node(shell, 'div').id = 'video-note-jobs';
+  queueMicrotask(loadVideoJobs);
 
   const filters = node(shell, 'div', '', 'obs-gallery-filters');
   const chip = (id, name, count, tag) => {
@@ -3985,7 +4111,7 @@ async function route() {
 
 document.addEventListener?.('click', () => closeFloatingMenu());
 document.addEventListener?.('keydown', e => {
-  if (page !== 'ideas' || e.isComposing || e.defaultPrevented || el('editor')?.open) return;
+  if (page !== 'ideas' || e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]')) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   const reader = notesUi.reader;
@@ -4048,6 +4174,7 @@ window.addEventListener?.('focus', async () => {
 el('date').textContent = new Date().toLocaleDateString('zh-CN', { dateStyle: 'full' });
 el('cancel').onclick = () => el('editor').close();
 if (el('modal-x')) el('modal-x').onclick = () => el('editor').close();
+setInterval(() => { if (!document.hidden) loadVideoJobs(); }, 3000);
 el('close').onclick = () => el('drawer').close();
 el('search').oninput = render;
 el('batch-btn').onclick = () => {

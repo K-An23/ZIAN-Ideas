@@ -24,7 +24,7 @@ const config = {
   /**
    * 探究引擎。
    * 原先这里是直连 DeepSeek API（src/llm.js），已按要求彻底移除，
-   * 系统不再读取任何 DEEPSEEK_API_KEY。
+   * 探究引擎不读取 DEEPSEEK_API_KEY，视频笔记的成文通道单独配置。
    * 现在由一个「引擎」驱动探究，默认目标是 CodeBuddy CLI：
    * 一个想法 = 一个 CodeBuddy 会话，输出可在 Workbuddy 客户端里看到。
    */

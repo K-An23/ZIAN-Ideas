@@ -334,6 +334,7 @@ const wait=async()=>{
         querySelectorAll(sel) {
           return walk(this).filter(x => sel.startsWith('.') ? x.classList.contains(sel.slice(1)) : x.tagName === sel.toUpperCase());
         },
+        querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
         getBoundingClientRect() {
           return { left: 10, top: 0, bottom: 500, width: 620, height: 30 * Math.max(1, Math.ceil(this.textContent.length / 36)) };
         },
@@ -359,6 +360,16 @@ const wait=async()=>{
       els.set(id,mkNode(id==='editor'||id==='drawer'?'dialog':id==='form'?'form':'div'));
     }
     const bodyNode=mkNode('body');
+    const newNoteDialog=mkNode('dialog');
+    const newNoteForm=mkNode('form');
+    newNoteDialog.querySelector=() => newNoteForm;
+    newNoteForm.reset=() => {};
+    els.set('new-note-dialog',newNoteDialog);
+    for(const name of ['title','tag','kind','link','file','notice','submit','cancel','provider','model-id','model-info','model','folder','link-field','file-field']){
+      els.set('new-note-'+name,mkNode('div'));
+    }
+    els.get('new-note-kind').value='blank';
+    els.get('new-note-provider').value='codebuddy';
     const ctx={
       window:{ZianMarkdown:g.ZianMarkdown,innerWidth:1440,innerHeight:900,addEventListener(){}},
       ZianMarkdown:g.ZianMarkdown,
@@ -366,6 +377,7 @@ const wait=async()=>{
       location:{hash:'#ideas'},
       document:{hidden:false,body:bodyNode,getElementById:id=>els.get(id)||walk(els.get('view')).find(n=>n.id===id)||null,createElement:mkNode,createElementNS:(_,tag)=>mkNode(tag),createTextNode:s=>({text:s}),querySelector:()=>null,addEventListener(name,fn){events[name]=fn;}},
       fetch:async(u,opts)=>{
+        if(u==='/api/video-notes')return {ok:true,status:200,json:async()=>({jobs:[]})};
         if(opts?.method==='POST'){
           const b=JSON.parse(opts.body||'{}');
           requests.push(b);
@@ -380,7 +392,7 @@ const wait=async()=>{
       },
       requestAnimationFrame:fn=>{fn();return 1;},cancelAnimationFrame:()=>{},
       setTimeout:(fn,ms)=>ms>1000?null:setTimeout(fn,ms),clearTimeout,
-      setInterval:()=>({unref(){}}),clearInterval:()=>{},confirm:()=>true,prompt:()=>'子目录测试',
+      setInterval:()=>({unref(){}}),clearInterval:()=>{},queueMicrotask,confirm:()=>true,prompt:()=>'子目录测试',
       FormData:function(){return [];},URL,Date,Math,Set,Map,Error,Number,String,Boolean,Object,Array,JSON,Promise,encodeURIComponent,
     };
     ctx.globalThis=ctx;
@@ -446,6 +458,13 @@ const wait=async()=>{
     await click(chip('项目构思'));
     const tag = desk.state().noteTree.tags.find(t => t.name === '项目构思');
     assert.equal(cards().length, tag.noteCount);
+    await click(find('＋ 新建笔记'));
+    assert(newNoteDialog.open);
+    assert.equal(els.get('new-note-tag').value,tag.id);
+    assert.equal(els.get('new-note-title').value,'');
+    els.get('new-note-cancel').onclick();
+    assert(!newNoteDialog.open);
+    assert(!requests.some(request=>request.action==='noteCreate'));
     await click(find('标题'));
     const titles = byClass('obs-digest-title').map(text);
     assert.deepEqual(titles, [...titles].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true })));
@@ -489,6 +508,10 @@ const wait=async()=>{
     await click(menu('新建子文件夹'));
     assert(fs.statSync(path.join(vault, '子目录测试')).isDirectory());
     await click(find('＋ 新建笔记'));
+    assert(newNoteDialog.open);
+    assert.equal(current(),null);
+    els.get('new-note-title').value='测试初始标题';
+    await newNoteForm.onsubmit({preventDefault(){}});
     assert.equal(current().tagName, '测试分类');
     const longTitle = '长标题与换行'.repeat(9);
     type(title(), longTitle);
@@ -572,8 +595,10 @@ const wait=async()=>{
     }
     assert.equal(title().value, '工作台架构设计');
     await press('n', null, true);
+    assert(newNoteDialog.open);
+    els.get('new-note-title').value='自动保存回归';
+    await newNoteForm.onsubmit({preventDefault(){}});
     assert.equal(requests.at(-1).action, 'noteCreate');
-    await press('Enter', title());
     const live = ctx.document.activeElement;
     rejectSave = true;
     type(live, '保存失败不能丢失正文');

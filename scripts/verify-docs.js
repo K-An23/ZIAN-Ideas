@@ -18,6 +18,7 @@ const FILES = [
   'public/markdown.js', 'public/readme.css', 'scripts/test-project-readme.js',
   'src/phone-rss.js', 'src/inbox.js', 'public/inbox.js', 'public/inbox.css', 'scripts/test-inbox.js',
   'src/projects.js', 'src/notes.js', 'src/feeds.js', 'src/network.js', 'src/watch.js', 'scripts/test-desk.js',
+  'src/video-notes.js', 'src/video-transcribe.py',
   'src/desk.js', 'src/recommend.js', 'src/idea_embed.py', 'public/desk.js', 'public/desk.html', 'bin/cli.js', 'bin/notice.ps1',
   'src/server.js', 'src/store.js', 'src/extract.js', 'src/executor.js',
   'src/bus.js', 'src/artifacts.js', 'src/config.js', 'src/engine.js',
@@ -105,9 +106,10 @@ ok('引擎不可用时抛明确错误', read('src/engine.js').includes('EngineUn
 ok('health 用轻量探测 + 缓存（不阻塞轮询）', cb.includes('statusCached') && cb.includes('probeCache'));
 ok('登录慢探测只在需要时做', cb.includes('statusDeep'));
 
-// 已移除的 DeepSeek 直连：看真实调用，而不是注释/说明文案
-const allSrc = FILES.map((f) => read(f)).join('\n');
-ok('全项目已无 DeepSeek API 直连调用', !/api\.deepseek\.com|chat\/completions|config\.llm\./.test(allSrc));
+// DeepSeek 的直连仅用于视频成文，探究继续走 CodeBuddy。
+const outsideVideo = FILES.filter(f => f !== 'src/video-notes.js').map(read).join('\n');
+ok('DeepSeek API 直连仅限视频成文', !/api\.deepseek\.com|chat\/completions|config\.llm\./.test(outsideVideo)
+  && read('src/video-notes.js').includes('https://api.deepseek.com/chat/completions'));
 ok('config 不再有 llm 段', !/^\s{2}llm:\s*\{/m.test(read('src/config.js')));
 ok('不再从凭据文件读取密钥', !/credentials\.yaml/.test(read('src/config.js')));
 ok('旧的 LLM 可选工具层已删除', !fs.existsSync('src/agent/tools.js'));

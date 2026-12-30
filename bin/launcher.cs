@@ -10,8 +10,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("ZIAN Ideas")]
 [assembly: AssemblyDescription("ZIAN Ideas 本地项目、灵感与论文收件箱工作台启动器")]
 [assembly: AssemblyProduct("ZIAN Ideas")]
-[assembly: AssemblyVersion("0.6.2.0")]
-[assembly: AssemblyFileVersion("0.6.2.0")]
+[assembly: AssemblyVersion("0.7.0.0")]
+[assembly: AssemblyFileVersion("0.7.0.0")]
 
 namespace ZianIdeasLauncher
 {

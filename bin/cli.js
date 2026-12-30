@@ -7,6 +7,10 @@ const help=`ZIAN-Ideas | node bin/cli.js COMMAND
   doctor                     诊断服务可达性、端口与本机数据库只读状态
   projects                   项目清单
   project readme ID          读取登记项目的 README 正文、文件信息与截断状态
+  video status               查询视频整理进度与已保存笔记
+  video tags                 查询可用的笔记标签 ID
+  video link TAG TITLE URL [MODEL] [--provider codebuddy|deepseek]  提交 B 站公开视频
+  video file TAG TITLE PATH [MODEL] [--provider codebuddy|deepseek] 提交本地视频
   topics                     热点与想法的来源进度
   reports [ID] [--all]       最近的日报及优先推荐，--all 包括其余来源
   research ID|ideas [--recheck]  触发并等待，ideas 串行调研全部启用的想法
@@ -65,6 +69,26 @@ async function run(args) {
   const [cmd,arg,...rest]=args;
   if(!cmd||cmd==='--help'||cmd==='help')return console.log(help);
   const output=data=>console.log(JSON.stringify(data));
+  if (cmd === 'video') {
+    if (arg === 'status' && !rest.length) return output(await request('/api/video-notes'));
+    if (arg === 'tags' && !rest.length) return output((await desk()).noteTree.tags.map(({ id, name }) => ({ id, name })));
+    const provider = rest.at(-2) === '--provider' ? rest.splice(-2)[1] : 'codebuddy';
+    if (!['link', 'file'].includes(arg) || !['codebuddy', 'deepseek'].includes(provider) || rest.length < 3 || rest.length > 4) invalid();
+    const [tagId, title, source, model = ''] = rest;
+    if (arg === 'link') return output(await request('/api/video-notes', { tagId, title, link: source, model, provider }));
+    if (!/^\d{1,5}$/.test(port)) invalid();
+    const fs = require('node:fs');
+    const info = fs.statSync(source);
+    if (!info.isFile() || !info.size || info.size > 1024 ** 3) throw Error('请选择 1 GB 以内的实际视频文件。');
+    const params = new URLSearchParams({ tagId, title, file: require('node:path').basename(source), model, provider });
+    const response = await fetch('http://127.0.0.1:' + port + '/api/video-notes?' + params, {
+      method: 'POST', redirect: 'error', duplex: 'half', body: fs.createReadStream(source),
+      headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(info.size) },
+    });
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || 'HTTP ' + response.status);
+    return output(data);
+  }
   if(cmd==='doctor' && args.length===1){
     const fs=require('node:fs'), path=require('node:path');
     const dbPath=path.join(__dirname,'..','data','zian.db');
