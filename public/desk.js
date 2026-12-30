@@ -1181,6 +1181,142 @@ const SLASH_COMMANDS = [
   { label: '水平分割线', hint: '---', apply: '---' },
 ];
 
+const INLINE_COLOR_SWATCHES = [
+  ['#c0392b', '红'],
+  ['#d97706', '橙'],
+  ['#1f5c48', '绿'],
+  ['#2563eb', '蓝'],
+  ['#7c3aed', '紫'],
+  ['#64748b', '灰'],
+];
+
+let selFormatBar = null;
+let selFormatCtx = null;
+
+function closeSelectionFormatBar() {
+  if (selFormatBar) selFormatBar.hidden = true;
+}
+
+function applyInlineColor(ta, color, mutate, savedRange = null) {
+  const s = savedRange ? savedRange.s : ta.selectionStart;
+  const e = savedRange ? savedRange.e : ta.selectionEnd;
+  if (s === e) return;
+  const val = ta.value;
+  const sel = val.slice(s, e);
+  const openRe = /<span\s+style=["']color:\s*#[0-9a-fA-F]{3,8}\s*;?["']>$/;
+  const closeStr = '</span>';
+  const before = val.slice(0, s);
+  const after = val.slice(e);
+  const outerOpen = before.match(openRe);
+  const outerWrapped = outerOpen && after.startsWith(closeStr);
+  const innerWrapped = sel.match(/^<span\s+style=["']color:\s*#[0-9a-fA-F]{3,8}\s*;?["']>([\s\S]*)<\/span>$/);
+
+  if (!color) {
+    if (outerWrapped) {
+      const from = s - outerOpen[0].length;
+      ta.setRangeText(sel, from, e + closeStr.length, 'select');
+      ta.setSelectionRange(from, from + sel.length);
+    } else if (innerWrapped) {
+      ta.setRangeText(innerWrapped[1], s, e, 'select');
+      ta.setSelectionRange(s, s + innerWrapped[1].length);
+    }
+    mutate();
+    return;
+  }
+  const openTag = `<span style="color:${color}">`;
+  if (outerWrapped) {
+    const from = s - outerOpen[0].length;
+    const replacement = `${openTag}${sel}${closeStr}`;
+    ta.setRangeText(replacement, from, e + closeStr.length, 'select');
+    ta.setSelectionRange(from + openTag.length, from + openTag.length + sel.length);
+  } else if (innerWrapped) {
+    const inner = innerWrapped[1];
+    const replacement = `${openTag}${inner}${closeStr}`;
+    ta.setRangeText(replacement, s, e, 'select');
+    ta.setSelectionRange(s + openTag.length, s + openTag.length + inner.length);
+  } else {
+    const replacement = `${openTag}${sel}${closeStr}`;
+    ta.setRangeText(replacement, s, e, 'select');
+    ta.setSelectionRange(s + openTag.length, s + openTag.length + sel.length);
+  }
+  mutate();
+}
+
+function ensureSelectionFormatBar() {
+  if (selFormatBar) return selFormatBar;
+  const bar = document.createElement('div');
+  bar.className = 'sel-format-bar';
+  bar.hidden = true;
+  bar.setAttribute('role', 'toolbar');
+  bar.setAttribute('aria-label', '选中文字样式');
+  bar.onmousedown = e => {
+    if (e.target.tagName !== 'INPUT') e.preventDefault();
+  };
+  const mk = (text, title, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'sf-btn';
+    b.textContent = text;
+    b.title = title;
+    b.onmousedown = e => e.preventDefault();
+    b.onclick = () => { if (selFormatCtx) fn(selFormatCtx.ta, selFormatCtx.mutate); };
+    bar.append(b);
+  };
+  mk('B', '加粗 (**文本**)', (ta, m) => { toggleWrapSelection(ta, '**', '重点'); m(); });
+  mk('I', '斜体 (*文本*)', (ta, m) => { toggleWrapSelection(ta, '*', '斜体'); m(); });
+  mk('高亮', '高亮 (==文本==)', (ta, m) => { toggleWrapSelection(ta, '==', '高亮'); m(); });
+  const sep = document.createElement('span');
+  sep.className = 'sf-sep';
+  bar.append(sep);
+  for (const [hex, name] of INLINE_COLOR_SWATCHES) {
+    const sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = 'ed-color-swatch';
+    sw.style.background = hex;
+    sw.title = `设为${name}色`;
+    sw.setAttribute('aria-label', `选中文字设为${name}色`);
+    sw.onmousedown = e => e.preventDefault();
+    sw.onclick = () => { if (selFormatCtx) applyInlineColor(selFormatCtx.ta, hex, selFormatCtx.mutate); };
+    bar.append(sw);
+  }
+  const picker = document.createElement('input');
+  picker.type = 'color';
+  picker.className = 'ed-color-picker';
+  picker.value = '#c0392b';
+  picker.title = '自定义选中文字颜色';
+  picker.setAttribute('aria-label', '自定义选中文字颜色');
+  let saved = null;
+  picker.onmousedown = () => {
+    if (selFormatCtx) saved = { ta: selFormatCtx.ta, s: selFormatCtx.ta.selectionStart, e: selFormatCtx.ta.selectionEnd, mutate: selFormatCtx.mutate };
+  };
+  picker.oninput = () => {
+    if (!saved) return;
+    applyInlineColor(saved.ta, picker.value, saved.mutate, { s: saved.s, e: saved.e });
+    saved.s = saved.ta.selectionStart;
+    saved.e = saved.ta.selectionEnd;
+  };
+  bar.append(picker);
+  mk('清除', '清除选中文字颜色', (ta, m) => applyInlineColor(ta, '', m));
+  document.body?.append?.(bar);
+  selFormatBar = bar;
+  return bar;
+}
+
+function updateSelectionFormatBar(ta, mutate) {
+  if (!ta || typeof document.body?.append !== 'function') return;
+  if (ta.selectionEnd <= ta.selectionStart) { closeSelectionFormatBar(); return; }
+  const rect = ta.getBoundingClientRect?.();
+  if (!rect) return;
+  const bar = ensureSelectionFormatBar();
+  selFormatCtx = { ta, mutate };
+  bar.hidden = false;
+  const bw = bar.offsetWidth || 320;
+  const left = Math.max(8, Math.min(window.innerWidth - bw - 8, rect.left + (rect.width - bw) / 2));
+  const top = rect.top > 56 ? rect.top - 44 : Math.min(window.innerHeight - 48, rect.bottom + 8);
+  bar.style.left = `${left}px`;
+  bar.style.top = `${top}px`;
+}
+
 function toggleWrapSelection(ta, marker, placeholder = '文本') {
   const s = ta.selectionStart;
   const e = ta.selectionEnd;
@@ -1905,11 +2041,19 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
     ta.oninput = e => {
       mutate();
       if (!e?.isComposing) checkEditorSuggest(ta, mutate);
+      if (ta.selectionEnd <= ta.selectionStart) closeSelectionFormatBar();
     };
     ta.onpaste = e => handleEditorPaste(e, ta, mutate);
+    ta.onselect = () => updateSelectionFormatBar(ta, mutate);
+    ta.onmouseup = () => setTimeout(() => updateSelectionFormatBar(ta, mutate), 0);
     ta.onkeyup = e => {
       if (['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) fit(ta, true);
+      if (e.shiftKey || ta.selectionEnd > ta.selectionStart) updateSelectionFormatBar(ta, mutate);
+      else closeSelectionFormatBar();
     };
+    ta.onblur = () => setTimeout(() => {
+      if (document.activeElement?.className !== 'ed-color-picker') closeSelectionFormatBar();
+    }, 120);
   }
   if (notesUi.mode === 'source') {
     const ta = node(body, 'textarea', '', 'obs-source-textarea');

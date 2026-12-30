@@ -62,6 +62,10 @@
     s = s.replace(/\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g, (_, target, alias) =>
       `<span class="md-wikilink" data-wiki="${target.trim()}">${(alias || target).trim()}</span>`);
 
+    // Obsidian 兼容的行内文字颜色：<span style="color:#rrggbb">文字</span>（严格白名单防 XSS）
+    s = s.replace(/&lt;span\s+style=(?:&quot;|&#39;)color\s*:\s*(#[0-9a-fA-F]{3,8})\s*;?(?:&quot;|&#39;)&gt;([\s\S]*?)&lt;\/span&gt;/g,
+      (_, color, inner) => `<span class="md-color" style="color:${color}">${inner}</span>`);
+
     // 粗体 / 斜体 / 删除线 / 高亮
     s = s.replace(/==([^=\n]+)==/g, '<mark class="md-mark">$1</mark>');
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
