@@ -2,7 +2,10 @@
 
 ![使用示例记录的项目手册](docs/images/projects.png)
 
-本机优先的项目维护工作台、类 Obsidian 灵感笔记和独立的公开热点订阅。Windows 下使用 Node.js 22.5 以上版本，运行 `bin/start.cmd` 后打开 [工作台](http://127.0.0.1:8787/)。无需安装任何 npm 依赖。
+本机优先的项目维护工作台、类 Obsidian 灵感笔记和独立的公开热点订阅。Windows 下双击根目录 **`ZIAN-Ideas.exe`**（带定制图标，后台静默启动后端并自动打开浏览器，已运行则直接复用现有服务），或运行 `bin/start.cmd` 后打开 [工作台](http://127.0.0.1:8787/)。依赖 Node.js 22.5 以上版本，无需安装任何 npm 依赖。
+
+- 重新编译启动器：`powershell -NoProfile -ExecutionPolicy Bypass -File bin/build-exe.ps1`（使用系统自带 .NET Framework `csc.exe` 与 `bin/zian-ideas.ico`）。
+- 命令行自检（不弹窗）：`ZIAN-Ideas.exe --no-open`。
 
 ## 项目
 
