@@ -50,6 +50,7 @@ const notesUi = {
   edTheme: (() => { try { return localStorage.getItem('zian-ed-theme') || 'paper'; } catch { return 'paper'; } })(),
   edFont: (() => { try { return localStorage.getItem('zian-ed-font') || 'serif'; } catch { return 'serif'; } })(),
   edFontSize: (() => { try { const v = Number(localStorage.getItem('zian-ed-font-size')); return Number.isFinite(v) && v >= 14 && v <= 22 ? v : 16.5; } catch { return 16.5; } })(),
+  edColor: (() => { try { return localStorage.getItem('zian-ed-color') || ''; } catch { return ''; } })(),
   dirty: false,
   saveStatus: '已自动保存',
   saveTimer: null,
@@ -1752,6 +1753,13 @@ function renderNotesWorkspace(root) {
     ws.dataset.edTheme = notesUi.edTheme;
     ws.dataset.edFont = notesUi.edFont;
     ws.style.setProperty('--ed-font-size', `${notesUi.edFontSize}px`);
+    if (/^#[0-9a-fA-F]{6}$/.test(notesUi.edColor)) {
+      ws.style.setProperty('--ed-ink', notesUi.edColor);
+      ws.style.setProperty('--ed-ink-2', `color-mix(in srgb, ${notesUi.edColor} 68%, var(--ed-paper))`);
+    } else {
+      ws.style.removeProperty?.('--ed-ink');
+      ws.style.removeProperty?.('--ed-ink-2');
+    }
     refit();
   }
   function pick(label, key, storage, options) {
@@ -1781,6 +1789,52 @@ function renderNotesWorkspace(root) {
   button(size, 'A−', () => resize(-1));
   const sizeText = node(size, 'span', notesUi.edFontSize + 'px');
   button(size, 'A+', () => resize(1));
+
+  const colorRow = node(prefs, 'div', '', 'ed-prefs-row');
+  node(colorRow, 'span', '颜色');
+  const colors = node(colorRow, 'div', '', 'ed-color-row');
+  const presets = [
+    ['', '默认', 'var(--ink)'],
+    ['#1c2320', '墨黑', '#1c2320'],
+    ['#1f5c48', '深林绿', '#1f5c48'],
+    ['#5c4028', '暖褐', '#5c4028'],
+    ['#2b4a78', '靛青', '#2b4a78'],
+    ['#4f5b66', '岩灰', '#4f5b66'],
+  ];
+  const colorPicker = node(colors, 'input');
+  colorPicker.type = 'color';
+  colorPicker.className = 'ed-color-picker';
+  colorPicker.title = '自定义字体颜色';
+  colorPicker.setAttribute('aria-label', '自定义字体颜色');
+  colorPicker.value = /^#[0-9a-fA-F]{6}$/.test(notesUi.edColor) ? notesUi.edColor : '#1c2320';
+  const swatchBtns = [];
+  const syncColorUi = () => {
+    for (const [val, btn] of swatchBtns) btn.classList.toggle('active', notesUi.edColor === val);
+    if (/^#[0-9a-fA-F]{6}$/.test(notesUi.edColor)) colorPicker.value = notesUi.edColor;
+  };
+  const setColor = val => {
+    notesUi.edColor = val;
+    try {
+      if (val) localStorage.setItem('zian-ed-color', val);
+      else localStorage.removeItem('zian-ed-color');
+    } catch {}
+    syncColorUi();
+    applyPrefs();
+  };
+  for (const [val, label, bg] of presets) {
+    if (!val) continue;
+    const sw = button(colors, '', () => setColor(val), 'ed-color-swatch');
+    sw.style.background = bg;
+    sw.title = label;
+    sw.setAttribute('aria-label', `字体颜色：${label}`);
+    swatchBtns.push([val, sw]);
+  }
+  colors.append(colorPicker);
+  colorPicker.oninput = () => setColor(colorPicker.value);
+  const resetBtn = button(colors, '默认', () => setColor(''), 'ed-color-reset soft');
+  resetBtn.title = '恢复当前纸色默认文字颜色';
+  swatchBtns.push(['', resetBtn]);
+  syncColorUi();
 
   const order = notesUi.order;
   const index = order.findIndex(n => sameNote(n, cur));
@@ -1826,11 +1880,33 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
     ta.setSelectionRange(pos, pos);
     fit(ta, true);
   }
+  function handleEditorPaste(e, ta, mutate) {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const plain = String(cd.getData('text/plain') || '').trim();
+    const html = String(cd.getData('text/html') || '');
+    if (!html || !plain || /\[[^\]]+\]\(https?:\/\//.test(plain)) return;
+    if (!/^https?:\/\/\S+$/i.test(plain)) return;
+    try {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const a = doc.querySelector('a[href]');
+      if (!a) return;
+      const href = (a.getAttribute('href') || '').trim();
+      const label = (a.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!/^https?:\/\//i.test(href) || !label || label === href || label === plain) return;
+      const safeLabel = label.replace(/\[/g, '\\[').replace(/\]/g, '\\]');
+      const mdLink = `[${safeLabel}](${href})`;
+      e.preventDefault();
+      ta.setRangeText(mdLink, ta.selectionStart, ta.selectionEnd, 'end');
+      mutate();
+    } catch {}
+  }
   function bindInput(ta, mutate) {
     ta.oninput = e => {
       mutate();
       if (!e?.isComposing) checkEditorSuggest(ta, mutate);
     };
+    ta.onpaste = e => handleEditorPaste(e, ta, mutate);
     ta.onkeyup = e => {
       if (['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) fit(ta, true);
     };
