@@ -1387,7 +1387,8 @@ function renderShelf(ws, tags) {
   if (!tags.some(t => t.id === notesUi.tag)) notesUi.tag = '';
   const shelf = node(ws, 'div', '', 'obs-gallery-wrap');
   shelf.id = 'note-shelf';
-  const head = node(shelf, 'div', '', 'obs-gallery-head');
+  const shell = node(shelf, 'section', '', 'obs-gallery-shell');
+  const head = node(shell, 'div', '', 'obs-gallery-head');
   node(head, 'h1', '想法刊物', 'obs-gallery-title');
   const sort = node(head, 'div', '', 'mode-seg');
   for (const [id, name] of [['recent', '最近'], ['title', '标题']]) {
@@ -1420,7 +1421,7 @@ function renderShelf(ws, tags) {
   scan.append(svg);
   button(head, '＋ 新建笔记', () => createNewNote(), 'primary').title = '新建笔记 (Ctrl+N)';
 
-  const filters = node(shelf, 'div', '', 'obs-gallery-filters');
+  const filters = node(shell, 'div', '', 'obs-gallery-filters');
   const chip = (id, name, count, tag) => {
     const b = button(filters, '', () => {
       notesUi.tag = id;
