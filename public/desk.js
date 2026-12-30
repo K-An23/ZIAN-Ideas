@@ -43,6 +43,8 @@ const notesUi = {
   tag: '',
   query: '',
   sort: 'recent',
+  batchMode: false,
+  batchSelected: new Set(),
   shelfTop: 0,
   mode: 'live',
   titleDraft: '',
@@ -1577,6 +1579,12 @@ function renderShelf(ws, tags) {
   path.setAttribute('d', 'M21 4v6h-6M3 20v-6h6M21 10a9 9 0 0 0-17-2M3 14a9 9 0 0 0 17 2');
   svg.append(path);
   scan.append(svg);
+  const batchToggle = button(head, notesUi.batchMode ? '退出管理' : '批量管理', () => {
+    notesUi.batchMode = !notesUi.batchMode;
+    if (!notesUi.batchMode) notesUi.batchSelected.clear();
+    render();
+  }, notesUi.batchMode ? 'primary' : 'soft');
+  batchToggle.title = '批量移动或删除笔记';
   button(head, '＋ 新建笔记', () => createNewNote(), 'primary').title = '新建笔记 (Ctrl+N)';
 
   const filters = node(shell, 'div', '', 'obs-gallery-filters');
@@ -1607,16 +1615,84 @@ function renderShelf(ws, tags) {
   };
   chip('', '全部', state.noteTree?.totalNotes || 0);
   for (const tag of tags) chip(tag.id, tag.name, tag.noteCount, tag);
+  const activeTag = tags.find(t => t.id === notesUi.tag);
+  if (activeTag) {
+    button(filters, `编辑「${activeTag.name}」`, () => openTagEditModal(activeTag), 'obs-icon-btn').title = '编辑当前标签名称、颜色或 Obsidian 目录';
+  }
   button(filters, '＋ 标签', () => openTagEditModal(), 'obs-icon-btn').title = '新增标签';
   button(filters, '管理标签', b => noteMenu(b, tags.map(t => ({
     label: t.name, hint: t.obsidianMissing ? '路径离线' : t.obsidianSynced ? 'Obsidian' : '本地',
     dotColor: getColorInfo(t.color).hex, onClick: () => tagMenu(b, t),
   }))), 'obs-icon-btn').disabled = !tags.length;
 
+  const batchSlot = node(shell, 'div', '');
   const grid = node(shelf, 'div', '', 'obs-gallery-grid');
   let cards;
+  const noteRefKey = n => `${n.tagId}::${n.relPath}`;
+  function drawBatchBar() {
+    batchSlot.replaceChildren();
+    if (!notesUi.batchMode) return;
+    const bar = node(batchSlot, 'div', '', 'shelf-batch-bar');
+    const selectedNotes = cards.filter(n => notesUi.batchSelected.has(noteRefKey(n)));
+    node(bar, 'strong', `已选 ${selectedNotes.length} 篇`);
+    button(bar, '全选当前', () => {
+      for (const n of cards) notesUi.batchSelected.add(noteRefKey(n));
+      drawCards();
+    }, 'soft');
+    button(bar, '清空', () => {
+      notesUi.batchSelected.clear();
+      drawCards();
+    }, 'ghost').disabled = !selectedNotes.length;
+    button(bar, '移动标签', b => {
+      if (!selectedNotes.length) return;
+      noteMenu(b, tags.map(t => ({
+        label: t.name, dotColor: getColorInfo(t.color).hex,
+        onClick: async () => {
+          let moved = 0;
+          for (const n of selectedNotes) {
+            if (n.tagId === t.id) continue;
+            await action({ action: 'noteMove', fromTagId: n.tagId, relPath: n.relPath, toTagId: t.id, toFolder: '' }, false);
+            moved++;
+          }
+          notesUi.batchSelected.clear();
+          notesUi.batchMode = false;
+          showBanner(`已移动 ${moved} 篇笔记至「${t.name}」`, 'ok');
+          render();
+        },
+      })));
+    }, 'soft').disabled = !selectedNotes.length || tags.length < 2;
+    button(bar, '批量删除', async () => {
+      if (!selectedNotes.length) return;
+      if (!confirm(`确定将选中的 ${selectedNotes.length} 篇笔记移入各自的 .trash 回收站吗？`)) return;
+      for (const n of selectedNotes) {
+        await action({ action: 'noteDelete', tagId: n.tagId, relPath: n.relPath }, false);
+      }
+      const nCount = selectedNotes.length;
+      notesUi.batchSelected.clear();
+      notesUi.batchMode = false;
+      showBanner(`已将 ${nCount} 篇笔记移入 .trash 回收站`, 'ok');
+      render();
+    }, 'danger-btn').disabled = !selectedNotes.length;
+    button(bar, '退出管理', () => {
+      notesUi.batchMode = false;
+      notesUi.batchSelected.clear();
+      render();
+    }, 'ghost push');
+  }
+  function cardActionMenu(anchor, n) {
+    noteMenu(anchor, [
+      { label: '打开笔记', onClick: () => openNoteByRef(n.tagId, n.relPath) },
+      { label: '移动到标签', onClick: () => noteMenu(anchor, tags.filter(t => t.id !== n.tagId).map(t => ({
+        label: t.name, dotColor: getColorInfo(t.color).hex,
+        onClick: () => moveNoteToTarget(n, t.id),
+      }))) },
+      '---',
+      { label: '移入 .trash 回收站', danger: true, onClick: () => deleteEntry(n.tagId, n) },
+    ]);
+  }
   function drawCards() {
     cards = shelfNotes();
+    drawBatchBar();
     grid.replaceChildren();
     if (!cards.length) {
       const empty = node(grid, 'div', '', 'obs-empty-pane');
@@ -1626,22 +1702,67 @@ function renderShelf(ws, tags) {
     }
     for (const n of cards) {
       const tag = tags.find(t => t.id === n.tagId);
-      const card = button(grid, '', () => openNoteByRef(n.tagId, n.relPath), 'obs-digest-card');
+      const rk = noteRefKey(n);
+      const isSelected = notesUi.batchMode && notesUi.batchSelected.has(rk);
+      const card = node(grid, 'div', '', 'obs-digest-card' + (isSelected ? ' is-selected' : ''));
+      card.setAttribute('role', 'button');
+      card.tabIndex = 0;
       card.title = n.relPath;
-      card.draggable = true;
+      card.draggable = !notesUi.batchMode;
       card.ondragstart = e => e.dataTransfer.setData('application/x-zian-note', JSON.stringify([n.tagId, n.relPath]));
+      const toggleSelect = () => {
+        if (notesUi.batchSelected.has(rk)) notesUi.batchSelected.delete(rk);
+        else notesUi.batchSelected.add(rk);
+        drawCards();
+      };
+      card.onclick = () => {
+        if (notesUi.batchMode) toggleSelect();
+        else openNoteByRef(n.tagId, n.relPath);
+      };
+      card.onkeydown = e => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          card.click();
+        }
+      };
+      card.oncontextmenu = e => {
+        if (notesUi.batchMode) return;
+        e.preventDefault();
+        cardActionMenu(card, n);
+      };
       applyTagVars(card, n.tagColor);
       const cover = node(card, 'div', '', 'obs-digest-cover');
-      const badge = node(cover, 'span', '', 'obs-digest-tag');
+      const leftMeta = node(cover, 'div', '');
+      leftMeta.style.display = 'inline-flex';
+      leftMeta.style.alignItems = 'center';
+      if (notesUi.batchMode) {
+        const chk = node(leftMeta, 'input');
+        chk.type = 'checkbox';
+        chk.className = 'obs-card-check';
+        chk.checked = isSelected;
+        chk.setAttribute('aria-label', `选择笔记 ${n.title}`);
+        chk.onclick = e => { e.stopPropagation(); toggleSelect(); };
+      }
+      const badge = node(leftMeta, 'span', '', 'obs-digest-tag');
       node(badge, 'span', '', 'tag-dot');
       node(badge, 'span', n.tagName, 'chip-name');
-      if (tag.obsidianPath) node(cover, 'small', tag.obsidianSynced ? 'Obsidian' : '路径离线', 'sync-badge').title = tag.obsidianPath;
+      const rightMeta = node(cover, 'div', '');
+      rightMeta.style.display = 'inline-flex';
+      rightMeta.style.alignItems = 'center';
+      rightMeta.style.gap = '4px';
+      if (tag?.obsidianPath) node(rightMeta, 'small', tag.obsidianSynced ? 'Obsidian' : '路径离线', 'sync-badge').title = tag.obsidianPath;
+      if (!notesUi.batchMode) {
+        const moreBtn = button(rightMeta, '⋯', b => cardActionMenu(b, n), 'obs-card-more');
+        moreBtn.setAttribute('aria-label', `更多操作：${n.title}`);
+        moreBtn.title = '移动标签或移入回收站';
+        moreBtn.onclick = e => { e.stopPropagation(); cardActionMenu(moreBtn, n); };
+      }
       const body = node(card, 'div', '', 'obs-digest-body');
       node(body, 'h2', n.title, 'obs-digest-title');
       node(body, 'p', n.snippet || '暂无正文，点开写下你的想法…', 'obs-digest-excerpt');
       const foot = node(body, 'div', '', 'obs-digest-foot');
       node(foot, 'span', new Date(n.updatedAt).toLocaleDateString('zh-CN'));
-      node(foot, 'span', '打开 →');
+      node(foot, 'span', notesUi.batchMode ? (isSelected ? '✓ 已选' : '点选') : '打开 →');
     }
   }
   input.oninput = () => { notesUi.query = input.value; drawCards(); };
@@ -2108,10 +2229,27 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
       for (const fm of src.matchAll(fenceRe)) protectedRanges.push([fm.index, fm.index + fm[0].length]);
       const inCode = idx => protectedRanges.some(([a, b]) => idx >= a && idx < b);
 
+      const segments = text.split(/\r?\n+/).map(s => s.trim()).filter(Boolean);
+      if (!segments.length) return false;
+
       if (kind === 'clear') {
-        const escTxt = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const re = new RegExp(`==(${escTxt})==|<u>(${escTxt})<\\/u>`);
-        const next = src.replace(re, '$1$2');
+        let next = src;
+        for (const seg of segments) {
+          const escTxt = seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const beforeClear = next;
+          next = next.replace(new RegExp(`==(${escTxt})==|<u>(${escTxt})<\\/u>`), '$1$2');
+          if (next === beforeClear) {
+            const span = findSourceSpan(seg, 0);
+            if (span) {
+              const [sIdx, eIdx] = span;
+              if (next.slice(0, sIdx).endsWith('==') && next.slice(eIdx).startsWith('==')) {
+                next = next.slice(0, sIdx - 2) + next.slice(sIdx, eIdx) + next.slice(eIdx + 2);
+              } else if (next.slice(0, sIdx).endsWith('<u>') && next.slice(eIdx).startsWith('</u>')) {
+                next = next.slice(0, sIdx - 3) + next.slice(sIdx, eIdx) + next.slice(eIdx + 4);
+              }
+            }
+          }
+        }
         if (next === src) return false;
         cur.body = next;
         changed();
@@ -2119,25 +2257,85 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
         return true;
       }
 
+      // 忽略行内 Markdown 语法（如 **粗体**、*斜体*）匹配渲染文字到原文区间
+      function findSourceSpan(textToFind, fromPos) {
+        let p = fromPos;
+        while ((p = src.indexOf(textToFind, p)) !== -1) {
+          if (!inCode(p)) return [p, p + textToFind.length];
+          p += textToFind.length;
+        }
+        const stripped = [];
+        const map = [];
+        const tagRe = /(\*\*|~~|==|<\/?u>|\*)/g;
+        let idx = fromPos;
+        while (idx < src.length) {
+          if (inCode(idx)) { idx++; continue; }
+          tagRe.lastIndex = idx;
+          const m = tagRe.exec(src);
+          if (m && m.index === idx) { idx += m[0].length; continue; }
+          stripped.push(src[idx]);
+          map.push(idx);
+          idx++;
+        }
+        const hay = stripped.join('');
+        const hit = hay.indexOf(textToFind);
+        if (hit === -1) return null;
+        return [map[hit], map[hit + textToFind.length - 1] + 1];
+      }
+
+      if (segments.length > 1) {
+        // 跨段：逐段在代码块外顺序包裹，保留 Markdown 段落结构
+        let cursor = 0;
+        let out = '';
+        let matched = 0;
+        for (const seg of segments) {
+          const span = findSourceSpan(seg, cursor);
+          if (!span) continue;
+          const [start, end] = span;
+          const inner = src.slice(start, end);
+          const before = src.slice(cursor, start);
+          const after = src.slice(end);
+          const already = kind === 'mark'
+            ? (before.endsWith('==') && after.startsWith('=='))
+            : (before.endsWith('<u>') && after.startsWith('</u>'));
+          out += before + (already ? inner : (kind === 'mark' ? `==${inner}==` : `<u>${inner}</u>`));
+          cursor = end;
+          matched++;
+        }
+        if (!matched) return false;
+        out += src.slice(cursor);
+        cur.body = out;
+        changed();
+        paintRead();
+        return true;
+      }
+
+      const single = segments[0];
       let foundIdx = -1;
+      let foundEnd = -1;
       let seen = 0;
       let pos = 0;
-      while ((pos = src.indexOf(text, pos)) !== -1) {
+      while ((pos = src.indexOf(single, pos)) !== -1) {
         if (!inCode(pos)) {
-          if (seen === occurrence) { foundIdx = pos; break; }
+          if (seen === occurrence) { foundIdx = pos; foundEnd = pos + single.length; break; }
           seen++;
         }
-        pos += text.length;
+        pos += single.length;
       }
-      if (foundIdx === -1) return false;
+      if (foundIdx === -1) {
+        const span = findSourceSpan(single, 0);
+        if (!span) return false;
+        [foundIdx, foundEnd] = span;
+      }
+      const matchedText = src.slice(foundIdx, foundEnd);
       const before = src.slice(0, foundIdx);
-      const after = src.slice(foundIdx + text.length);
+      const after = src.slice(foundEnd);
       if (kind === 'mark') {
         if (before.endsWith('==') && after.startsWith('==')) return true;
-        cur.body = `${before}==${text}==${after}`;
+        cur.body = `${before}==${matchedText}==${after}`;
       } else {
         if (before.endsWith('<u>') && after.startsWith('</u>')) return true;
-        cur.body = `${before}<u>${text}</u>${after}`;
+        cur.body = `${before}<u>${matchedText}</u>${after}`;
       }
       changed();
       paintRead();
@@ -2163,7 +2361,7 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
       const range = sel.getRangeAt(0);
       if (!read.contains(range.commonAncestorContainer)) { hidePreviewBar(); return; }
       const text = sel.toString().trim();
-      if (!text || text.includes('\n')) { hidePreviewBar(); return; }
+      if (!text) { hidePreviewBar(); return; }
       const rect = range.getBoundingClientRect?.();
       if (!rect || (!rect.width && !rect.height)) { hidePreviewBar(); return; }
 
@@ -3553,6 +3751,8 @@ async function route() {
         notesUi.lastNoteRef = { tagId: notesUi.currentNote.tagId, relPath: notesUi.currentNote.relPath };
       }
       resetReader();
+      notesUi.batchMode = false;
+      notesUi.batchSelected.clear();
     }
     exitBatchMode();
   }

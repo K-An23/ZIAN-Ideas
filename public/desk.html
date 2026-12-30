@@ -742,14 +742,32 @@ body.is-notes-workspace #error:not(:empty) {
   box-shadow: var(--shadow-md);
   border-color: rgba(31, 92, 72, 0.22);
 }
+.obs-digest-card.is-selected {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px rgba(31, 92, 72, 0.18), var(--shadow-sm);
+  background: rgba(242, 249, 245, 0.96);
+}
 .obs-digest-cover {
   height: 58px;
   padding: 14px 20px;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   background: linear-gradient(135deg, var(--tag-soft, #e8f1eb) 0%, rgba(255, 255, 255, 0) 100%);
 }
+.obs-card-check {
+  width: 17px; height: 17px; accent-color: var(--brand); cursor: pointer; margin: 0 6px 0 0; flex-shrink: 0;
+}
+.obs-card-more {
+  border: 0; background: transparent; color: var(--ink-2); padding: 2px 7px; border-radius: 8px;
+  font-size: 14px; line-height: 1; opacity: 0.7;
+}
+.obs-digest-card:hover .obs-card-more, .obs-card-more:focus-visible { opacity: 1; background: rgba(255,255,255,0.78); }
+.shelf-batch-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--border); font-size: 13px;
+}
+.shelf-batch-bar .push { margin-left: auto; }
 
 .obs-digest-tag {
   display: inline-flex;

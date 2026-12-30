@@ -452,11 +452,11 @@
         const lineNo = b.startLine + offset;
         const hits = [];
         for (const m of ln.matchAll(/==([^=\n]+)==/g)) {
-          const text = m[1].trim();
+          const text = m[1].replace(/\*\*/g, '').trim();
           if (text) hits.push({ index: m.index, kind: 'mark', text, line: lineNo });
         }
         for (const m of ln.matchAll(/<u>([\s\S]*?)<\/u>/g)) {
-          const text = m[1].replace(/\n/g, ' ').trim();
+          const text = m[1].replace(/\*\*/g, '').replace(/\n/g, ' ').trim();
           if (text) hits.push({ index: m.index, kind: 'underline', text, line: lineNo });
         }
         hits.sort((a, c) => a.index - c.index);
