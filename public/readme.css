@@ -1,0 +1,126 @@
+/* 项目入口保留原生标题链接，卡片上的独立操作仍各自获得焦点。 */
+.card.project-card { cursor:pointer; }
+.card .readme-link { color:inherit; }
+.project-card:hover .readme-link { color:var(--brand); }
+.project-card:has(.readme-link:focus-visible) {
+  outline:3px solid var(--brand); outline-offset:3px;
+}
+.card .readme-link:focus-visible { outline:none; text-decoration:underline; }
+
+#view.readme-mode { display:block; }
+.readme { max-width:1016px; margin:0 auto; padding:0; border:0; animation:paneFade .16s ease-out; }
+.readme-top, .readme-title, .readme-tools, .readme-path, .readme-file {
+  display:flex; align-items:center; gap:10px; min-width:0;
+}
+.readme-top { gap:22px; margin:24px 2px 20px; }
+.readme-back { font-weight:600; white-space:nowrap; border-radius:6px; }
+.readme-back:focus-visible { outline:2px solid var(--brand); outline-offset:4px; }
+.readme-info { min-width:0; flex:1; padding-left:22px; border-left:1px solid var(--border-strong); }
+.readme-title h1 {
+  min-width:0; margin:0; font-size:21px; font-weight:650; line-height:1.4;
+  letter-spacing:-.4px; overflow-wrap:anywhere;
+}
+.readme-title .ver-pill { max-width:42%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex-shrink:0; }
+.readme .readme-path {
+  max-width:100%; margin-top:4px; padding:0; border:0; border-radius:4px; background:none;
+  color:var(--ink-2); font:12px/1.6 var(--font-mono); white-space:nowrap;
+}
+.readme-path span:first-child { overflow:hidden; text-overflow:ellipsis; }
+.readme-path span:last-child { color:var(--brand); font:600 12px var(--font-sans); }
+.readme .readme-path:hover { background:var(--brand-soft); }
+.readme-tools { flex:none; }
+.readme-tools:empty { display:none; }
+.readme-tools > * {
+  padding:7px 13px; border:1px solid var(--border); border-radius:12px;
+  font-size:13px; font-weight:600; line-height:1.6; white-space:nowrap;
+}
+.readme-github { color:white; background:var(--brand); }
+.readme-github:hover { background:var(--brand-hover); text-decoration:none; }
+.readme-panel {
+  border:1px solid var(--border); border-radius:20px; box-shadow:var(--shadow-md);
+  background:var(--surface); backdrop-filter:blur(14px);
+}
+.readme-file {
+  padding:13px 26px; border-radius:20px 20px 0 0; justify-content:space-between;
+  background:rgba(241,244,238,.65); border-bottom:1px solid var(--border); font-size:14px;
+}
+.readme-file strong { display:flex; align-items:center; gap:9px; }
+.readme-file strong::before {
+  content:""; display:block; width:15px; height:12px; border:1.5px solid var(--brand);
+  background:linear-gradient(90deg,transparent 46%,var(--brand) 46% 54%,transparent 54%);
+  border-radius:3px 3px 2px 2px;
+}
+.readme-empty { padding:90px 20px; text-align:center; color:var(--ink-2); font-size:16px; }
+.readme-warning { margin:16px 24px 0; padding:10px 14px; background:var(--amber-soft); color:var(--amber); border-radius:10px; }
+.readme-body {
+  padding:32px clamp(24px,4vw,52px) 52px; font-size:16px; line-height:1.8;
+  color:#273b35; overflow-wrap:anywhere;
+}
+.readme-body .md-h {
+  line-height:1.38; margin:1.45em 0 .64em; font-weight:650; letter-spacing:-.02em;
+  color:var(--ink); scroll-margin-top:20px;
+}
+.readme-body :is(h1,h2) { border-bottom:1px solid var(--border); padding-bottom:.32em; }
+.readme-body h1 { font-size:1.95em; }
+.readme-body h2 { font-size:1.52em; }
+.readme-body h3 { font-size:1.25em; }
+.readme-body h4 { font-size:1.08em; }
+.readme-body h5 { font-size:.98em; }
+.readme-body h6.md-h { font-size:.9em; color:var(--ink-2); }
+.readme-body > :first-child { margin-top:0; }
+.readme-body > :last-child { margin-bottom:0; }
+.readme-body p { margin:0 0 1em; white-space:normal; }
+.readme-body a { color:#176d5a; text-decoration:underline; text-underline-offset:3px; }
+.readme-body img { max-width:100%; height:auto; vertical-align:middle; }
+.readme-body p > img:only-child {
+  display:block; margin:1.35em auto; border-radius:12px; box-shadow:0 0 0 1px var(--border);
+}
+.readme-body :is(ul,ol) { margin:0 0 1em; padding-left:1.65em; }
+.readme-body li + li, .readme-body li .md-list { margin-top:.3em; }
+.readme-body li .md-list { margin-bottom:0; }
+.readme-body .md-task { list-style:none; }
+.readme-body .md-task input { margin:0 .35em 0 -1.55em; accent-color:var(--brand); }
+.readme-body blockquote {
+  margin:1em 0; padding:.55em 1em; border-left:4px solid #91b6a6;
+  background:#f4f7f3; color:var(--ink-2); border-radius:0 9px 9px 0;
+}
+.readme-body hr { border:0; height:3px; background:var(--border); margin:2em 0; }
+.readme-body code { font: .89em/1.6 var(--font-mono); padding:.15em .38em; background:#edf1ed; border-radius:5px; }
+.readme-body pre, .readme-table { max-width:100%; overflow-x:auto; margin:1.2em 0; }
+.readme-body pre {
+  padding:16px 20px; border-radius:12px; background:#f3f5f1;
+  border:1px solid var(--border); white-space:pre; font:inherit; line-height:1.6;
+}
+.readme-body pre code { background:none; padding:0; }
+.readme-table .md-table {
+  width:max-content; min-width:100%; max-width:100%; margin:0; font-size:.92em; line-height:1.65;
+  overflow-wrap:normal; word-break:normal;
+}
+.readme-table :is(td,th) { min-width:8em; padding:9px 14px; }
+.readme-table th { white-space:nowrap; }
+.readme-table tr:nth-child(even) { background:#f8f9f6; }
+
+@media (min-width:781px) {
+  main:has(#view.projects-mode) > header {
+    display:grid; grid-template-columns:1fr auto 1fr;
+  }
+  main:has(#view.projects-mode) #date { justify-self:end; }
+}
+@media (max-width:780px) {
+  main:has(#view.projects-mode) #tabs { order:3; flex-basis:100%; justify-content:center; }
+  main:has(#view.projects-mode) > header { padding:10px 0; margin-bottom:14px; }
+  main:has(#view.projects-mode) .brand-mark { font-size:17px; gap:6px; }
+  main:has(#view.projects-mode) #date { font-size:11px; }
+  .readme-top { display:grid; grid-template-columns:auto 1fr; gap:14px 8px; margin:12px 0 16px; }
+  .readme-info { grid-column:1/-1; grid-row:2; border:0; padding:0; }
+  .readme-tools { justify-self:end; gap:6px; }
+  .readme-tools > * { font-size:12px; padding:6px 9px; }
+  .readme-back { font-size:13px; }
+  .readme-panel { border-radius:16px; }
+  .readme-file { padding:12px 16px; font-size:13px; }
+  .readme-file small { font-size:11px; }
+  .readme-body { padding:20px 17px 30px; font-size:15px; }
+  .readme-body h1 { font-size:1.56em; }
+  .readme-body h2 { font-size:1.32em; }
+  .readme-body pre { padding:12px; }
+}

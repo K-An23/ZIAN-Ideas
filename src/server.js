@@ -198,6 +198,31 @@ async function handleApi(req, res, url) {
   const method = req.method;
 
   if (p === '/api/jobs/run') return error(res,410,'想法仅记录，自动探究已停用');
+  const match = p.match(/^\/api\/projects\/([1-9]\d*)\/(readme|readme-asset)$/);
+  if (match) {
+    if (method !== 'GET') return error(res, 405, '仅支持读取');
+    const projects = require('./projects');
+    const id = Number(match[1]);
+    const project = Number.isSafeInteger(id) && projects.readmeProject(id);
+    if (!project) return error(res, 404, '未找到登记的项目');
+    if (match[2] === 'readme') {
+      if (url.search) return error(res, 400, '读取 README 仅需项目 ID');
+      return json(res, 200, await projects.readme(project));
+    }
+    const relative = url.searchParams.get('path') || '';
+    const mime = IMAGE_MIME[path.extname(relative).toLowerCase()];
+    if (!mime || url.searchParams.size !== 1) return error(res, 400, '请指定项目内的图片');
+    const destination = req.headers['sec-fetch-dest'];
+    if (mime === 'image/svg+xml' && destination && destination !== 'image') return error(res, 403, 'SVG 仅供图片展示');
+    const file = await projects.readmeImage(project, relative).catch(() => null);
+    if (!file) return error(res, 404, '图片不存在或不可访问');
+    res.writeHead(200, {
+      'Content-Type': mime, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+    });
+    return require('node:stream/promises').pipeline(file.createReadStream(), res);
+  }
   if (p === '/api/inbox') {
     const {inbox} = require('./desk');
     try {

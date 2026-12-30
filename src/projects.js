@@ -264,6 +264,95 @@ function version(dir) {
   return '';
 }
 
+// 工作台自己的最新 Git 标签可能落后于正在运行的版本。只调整展示，不改登记和同步记录。
+function displayVersion(dir, registered) {
+  return dir && path.resolve(dir) === path.resolve(__dirname, '..') ? require('../package.json').version : registered;
+}
+
+// 详情与导入概述分开。读取时只信任数据库中的本机目录，不触发版本扫描或写回。
+function readmeProject(id) {
+  const project = db.prepare('SELECT id,title AS name,version,location AS path,github AS repoUrl FROM projects WHERE id=?').get(id);
+  if (!project) return null;
+  project.repoUrl = normalizeGithubUrl(project.repoUrl);
+  project.version = displayVersion(project.path, project.version);
+  return project;
+}
+
+async function projectRoot(project) {
+  const dir = project.path;
+  if (!dir || !path.isAbsolute(dir) || (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(dir))) return null;
+  if (!(await fs.promises.lstat(dir)).isDirectory()) return null;
+  return fs.promises.realpath(dir);
+}
+
+function inside(root, file) {
+  const rel = path.relative(root, file);
+  return rel && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+}
+
+// 拒绝每一级链接（含 Windows junction）、设备名、备用数据流及尾部点/空格别名。
+async function openProjectFile(root, relative) {
+  const parts = relative.split(/[\\/]/);
+  if (!root || parts.some(s => !s || /[:\x00-\x1f]|[. ]$/.test(s)
+    || /^(con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(s))) return null;
+  const file = path.resolve(root, ...parts);
+  if (!inside(root, file)) return null;
+  let current = root;
+  for (const part of parts) {
+    current = path.join(current, part);
+    if ((await fs.promises.lstat(current)).isSymbolicLink()) return null;
+  }
+  const before = await fs.promises.stat(file, { bigint: true });
+  if (!before.isFile() || !inside(root, await fs.promises.realpath(file))) return null;
+  const handle = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const after = await handle.stat({ bigint: true });
+    if (after.dev === before.dev && after.ino === before.ino && inside(root, await fs.promises.realpath(file))) return handle;
+  } catch (err) {
+    await handle.close();
+    throw err;
+  }
+  await handle.close();
+  return null;
+}
+
+async function readmeImage(project, relative) {
+  return openProjectFile(await projectRoot(project), relative);
+}
+
+const README_LIMIT = 512 * 1024;
+async function readme(project) {
+  const info = { project, fileName: null, exists: false, content: '', updatedAt: null, size: 0,
+    truncated: false, status: 'directory_unavailable' };
+  let handle;
+  try {
+    const root = await projectRoot(project);
+    if (!root) return info;
+    const names = await fs.promises.readdir(root);
+    const name = names.includes('README.md') ? 'README.md' : names.find(n => /^readme\.md$/i.test(n));
+    if (!name) return { ...info, status: 'missing' };
+    info.status = 'unreadable';
+    handle = await openProjectFile(root, name);
+    if (!handle) return info;
+    const { size, mtime } = await handle.stat();
+    const buf = Buffer.alloc(Math.min(size, README_LIMIT));
+    let offset = 0;
+    while (offset < buf.length) {
+      const { bytesRead } = await handle.read(buf, offset, buf.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    const truncated = offset < size;
+    // 流式解码丢弃上限处未读完的 UTF-8 字符。
+    const content = new TextDecoder().decode(buf.subarray(0, offset), { stream: truncated });
+    return { project, fileName: name, exists: true, status: 'ok', content, updatedAt: mtime.toISOString(), size, truncated };
+  } catch {
+    return info;
+  } finally {
+    await handle?.close();
+  }
+}
+
 function extractReadme(dir) {
   if (!folder(dir)) return { hasReadme: false, readmeFile: '', readmeSummary: '', readmeFull: '' };
   const preferred = ['readme.md', 'readme.zh-cn.md', 'readme_cn.md', 'readme.txt', 'readme'];
@@ -479,6 +568,7 @@ function list() {
     p.history = db.prepare('SELECT * FROM versions WHERE project=? ORDER BY rowid DESC LIMIT 60').all(p.id);
     p.release = p.history.find((v) => v.github && v.github === p.github)?.version;
     const curVer = p.local || p.version;
+    p.displayVersion = displayVersion(p.location, curVer);
     p.releaseDiff = Boolean(p.release && curVer && baseVer(p.release) !== baseVer(curVer));
     p.versionDiff = p.releaseDiff;
   }
@@ -1102,4 +1192,4 @@ function start() {
   setInterval(check, 3600000).unref();
 }
 
-module.exports = { save, list, start, inspect, inspectFolder, getGithubConfig, folder };
+module.exports = { save, list, start, inspect, inspectFolder, getGithubConfig, folder, readmeProject, readme, readmeImage };

@@ -1,10 +1,16 @@
-# ZIAN Ideas · 0.6.0
+# ZIAN Ideas · 0.6.1
 
 ![使用示例记录的项目手册](docs/images/projects.png)
 
 本机优先的项目维护工作台、类 Obsidian 灵感笔记和独立的公开热点订阅。Windows 下使用 Node.js 22.5 以上版本，运行 `bin/start.cmd` 后打开 [工作台](http://127.0.0.1:8787/)。无需安装任何 npm 依赖。
 
 ## 项目
+
+点击项目卡片，或用 Tab 聚焦标题后按 Enter，即可阅读项目根目录的 `README.md`。点击「返回项目」可回到原来的筛选和滚动位置。卡片上的待办、目录、GitHub、更多菜单和批量选择仍可单独操作。
+
+阅读页支持复制路径、打开文件夹和访问已关联的 GitHub 仓库。表格与代码块可以左右滚动，清单为只读。正文超过 512 KiB 时会提示截断。项目内的相对图片从本机加载，外部图片需要网络。
+
+运行 `node bin/cli.js projects` 查看项目 ID，再用 `node bin/cli.js project readme 1` 查询指定项目的文件状态和正文。命令返回 JSON。
 
 点击「打开目录」会在资源管理器中打开登记的本地源码目录。已打开的窗口会优先复用，最小化时会还原，并尝试切换到前台。打开成功时不显示提示条，失败时仍显示错误。
 
@@ -326,6 +332,7 @@ scripts/
 
 ```bash
 node scripts/test-desk.js      # 临时笔记库、刊物和编辑器交互、项目与热点回归
+node scripts/test-project-readme.js  # README、图片边界、Markdown 转义与命令行
 node scripts/smoke.js          # 60 项 HTTP/API/沙箱守卫测试（用临时库，不污染数据）
 node scripts/test-frontend.js  # 147 项前端渲染与 DOM 契约测试（无需浏览器）
 node scripts/test-sessions.js  # 34 项会话解析测试（transcript 格式、坏行容错、统计）

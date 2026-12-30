@@ -25,6 +25,8 @@ let page = 'projects';
 let filter = '';
 let state = {};
 let generation = 0;
+let readmeId = null;
+let projectScroll = 0;
 
 // 批量管理与撤销状态（用于项目与热点页）
 let batchMode = false;
@@ -2742,6 +2744,82 @@ function getFilteredProjects() {
   });
 }
 
+function projectVersion(raw) {
+  const short = String(raw || '').trim().replace(/\s*\([0-9a-f]{6,12}\)\s*$/i, '');
+  return /^\d/.test(short) ? 'v' + short : short;
+}
+
+async function renderReadme(view, id) {
+  const root = node(view, 'section', '', 'readme');
+  const top = node(root, 'div', '', 'readme-top');
+  const back = node(top, 'a', '← 返回项目', 'readme-back');
+  back.href = '#projects';
+  const panel = node(root, 'article', '', 'readme-panel');
+  const message = node(panel, 'div', '正在读取 README…', 'readme-empty');
+  message.setAttribute('role', 'status');
+  window.scrollTo(0, 0);
+  back.focus({ preventScroll: true });
+  try {
+    const data = await api(`/api/projects/${id}/readme`);
+    if (!root.isConnected) return;
+    const { project } = data;
+    const info = node(top, 'div', '', 'readme-info');
+    const title = node(info, 'div', '', 'readme-title');
+    node(title, 'h1', project.name);
+    if (project.version) node(title, 'span', projectVersion(project.version), 'ver-pill').title = project.version;
+    if (project.path) {
+      const copy = button(info, '', async () => {
+        await navigator.clipboard.writeText(project.path);
+        showBanner('已复制项目路径');
+      }, 'readme-path');
+      node(copy, 'span', project.path);
+      node(copy, 'span', '复制');
+      copy.title = '复制路径 · ' + project.path;
+    }
+    const tools = node(top, 'div', '', 'readme-tools');
+    if (project.repoUrl) {
+      const github = link(tools, '打开 GitHub ↗', project.repoUrl, 'readme-github');
+      if (github) github.rel = 'noopener noreferrer';
+    }
+    if (project.path && data.status !== 'directory_unavailable') {
+      button(tools, '打开文件夹', () => action({ action: 'open', id: project.id }, false), 'soft');
+    }
+    if (!data.exists || !data.content.trim()) {
+      const empty = {
+        directory_unavailable: project.path ? '项目目录不可访问，请检查路径和访问权限。' : '这个项目还没有绑定本地文件夹。',
+        missing: '项目根目录下还没有 README.md。',
+        unreadable: '无法读取 README.md，请确认它是可访问的普通文件。',
+        ok: 'README.md 暂无内容。',
+      };
+      message.textContent = empty[data.status] || '暂时无法读取 README.md。';
+      return;
+    }
+    message.remove();
+    const bar = node(panel, 'div', '', 'readme-file');
+    node(bar, 'strong', data.fileName);
+    node(bar, 'small', '更新于 ' + when(data.updatedAt));
+    if (data.truncated) node(panel, 'p', '文件较大，仅展示前 512 KiB。请打开文件夹查看全文。', 'readme-warning');
+    const body = node(panel, 'div', '', 'readme-body');
+    body.innerHTML = window.ZianMarkdown.renderMarkdown(data.content, { project });
+    const sections = new Map();
+    for (const heading of body.querySelectorAll('.md-h')) {
+      const slug = heading.textContent.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+      if (!sections.has(slug)) sections.set(slug, heading);
+    }
+    for (const a of body.querySelectorAll('a[data-section]')) {
+      a.onclick = event => {
+        event.preventDefault();
+        let key = a.dataset.section;
+        try { key = decodeURIComponent(key); } catch { /* 保留原锚点 */ }
+        sections.get(key.toLowerCase())?.scrollIntoView();
+      };
+    }
+  } catch (err) {
+    panel.replaceChildren(message);
+    message.textContent = err.message || '读取 README 失败，请返回项目后重试。';
+  }
+}
+
 function render() {
   closeFloatingMenu();
   if (state.appVersion && el('app-version')) {
@@ -2763,6 +2841,15 @@ function render() {
   const isNotes = page === 'ideas';
 
   document.body?.classList?.toggle('is-notes-workspace', isNotes);
+  view.classList.toggle('projects-mode', page === 'projects');
+  view.classList.toggle('readme-mode', !!readmeId);
+  if (readmeId) {
+    view.classList.remove('notes-mode');
+    deskChrome.hidden = true;
+    el('batch-slot')?.replaceChildren();
+    renderReadme(view, readmeId);
+    return;
+  }
 
   if (isHot) {
     view.classList.remove('notes-mode');
@@ -2852,11 +2939,22 @@ function render() {
     titleEl.title = item.title;
 
     if (page === 'projects') {
-      const rawVer = String(item.local || item.version || '').trim();
+      if (!batchMode) {
+        card.classList.add('project-card');
+        titleEl.textContent = '';
+        const entry = node(titleEl, 'a', item.title, 'readme-link');
+        entry.href = `#projects/${id}/readme`;
+        entry.setAttribute('aria-label', `阅读 ${item.title} 的 README`);
+        entry.title = `阅读 ${item.title} 的 README`;
+        card.onclick = event => {
+          if (event.target.closest('a,button,input,label,select,textarea,[role="button"],.path-line.clickable')
+            || !window.getSelection().isCollapsed) return;
+          location.hash = entry.hash;
+        };
+      }
+      const rawVer = String(item.displayVersion || item.local || item.version || '').trim();
       if (rawVer) {
-        const shortVer = rawVer.replace(/\s*\([0-9a-f]{6,12}\)\s*$/i, '').trim();
-        const cleanVer = /^v/i.test(shortVer) ? shortVer : (/^\d/.test(shortVer) ? 'v' + shortVer : shortVer);
-        const vEl = node(head, 'span', cleanVer, 'ver-pill');
+        const vEl = node(head, 'span', projectVersion(rawVer), 'ver-pill');
         vEl.style.flexShrink = '0';
         vEl.title = `当前本地版本：${rawVer}` + (item.release ? ` · GitHub Release：${item.release}` : '');
       }
@@ -2982,6 +3080,8 @@ async function refresh() {
 async function route() {
   const [tab, id] = location.hash.slice(1).split('/');
   const nextTab = Object.hasOwn(pages, tab) ? tab : 'projects';
+  const nextReadme = /^#projects\/[1-9]\d*\/readme$/.test(location.hash) ? id : null;
+  const returning = readmeId && nextTab === 'projects' && !nextReadme;
   if (page === 'ideas' && nextTab === page && notesUi.currentNote) return;
   if (nextTab !== page) {
     if (page === 'ideas') {
@@ -2991,9 +3091,17 @@ async function route() {
     }
     exitBatchMode();
   }
+  if (nextReadme && !readmeId) {
+    projectScroll = page === 'projects' ? window.scrollY : 0;
+    exitBatchMode();
+  }
+  if (!returning && !(nextReadme && page === 'projects')) {
+    filter = '';
+    el('search').value = '';
+  }
+  const previous = readmeId;
   page = nextTab;
-  filter = '';
-  el('search').value = '';
+  readmeId = nextReadme;
   el('tabs').replaceChildren();
   for (const [key, [label]] of Object.entries(pages)) {
     button(el('tabs'), label, () => { location.hash = key; }, key === page ? 'active' : '');
@@ -3002,9 +3110,19 @@ async function route() {
   el('intro').textContent = pages[page][2];
   el('add').textContent = page === 'projects' ? '＋ 导入项目' : '＋ 新增' + pages[page][0];
   el('settings').hidden = page !== 'topics';
+  if (readmeId) {
+    generation++;
+    el('error').textContent = '';
+    render();
+    return;
+  }
   if (bootstrapped) render();
   try {
     await refresh();
+    if (returning && page === 'projects' && !readmeId) {
+      window.scrollTo(0, projectScroll);
+      document.querySelector(`.readme-link[href="#projects/${previous}/readme"]`)?.focus({ preventScroll: true });
+    }
     const topic = state.topics?.find((x) => x.id === Number(id));
     if (topic && page==='topics') hotPick(topic.id);
   } catch (e) { el('error').textContent = e.message; }

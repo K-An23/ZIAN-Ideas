@@ -4,7 +4,7 @@
  * 也不方便引 CDN（离线会失效）。
  *
  * 安全策略（重要）：
- *   1. 先 escape 整个输入，之后所有变换都在「转义后」的文本上做。
+ *   1. 默认先 escape 整个输入。项目 README 在行内分词后分别转义文本及白名单属性。
  *      因此任何原始 HTML（<script>、<img onerror>）都已经变成实体字符，不可能被执行。
  *   2. 链接与图片的 href 做协议白名单（只允许 http/https/mailto），
  *      防止 javascript: 之类的伪协议。
@@ -73,36 +73,104 @@
     return s;
   }
 
-  /** 把 Markdown 文本渲染成 HTML。输入会被转义，安全可插入 innerHTML。 */
-  function renderMarkdown(src) {
+  // README 的行内语法只在原文上匹配。先隔离代码、图片和链接，避免后续强调语法改写属性。
+  function readmeInline(raw, project) {
+    const tokens = [];
+    const save = html => `\0T${tokens.push(html) - 1}\0`;
+    const format = s => esc(s)
+      .replace(/\*\*([^*\n]+)\*\*|__([^_\n]+)__/g, '<strong>$1$2</strong>')
+      .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
+      .replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s).,，。])/g, '$1<em>$2</em>')
+      .replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+    const relative = value => {
+      let name;
+      try { name = decodeURIComponent(value.split(/[?#]/)[0]).replace(/\\/g, '/').replace(/^(?:\.\/)+/, ''); }
+      catch { return ''; }
+      return /[:\x00-\x1f]/.test(name) || name.split('/').some(p => !p || p === '..') ? '' : name;
+    };
+    function image(url, alt, width) {
+      let src = url;
+      if (!/^https?:\/\/[^\s\\]+$/i.test(url)) {
+        const name = relative(url);
+        if (!/\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name)) return save(esc(alt));
+        src = `/api/projects/${project.id}/readme-asset?path=${encodeURIComponent(name)}`;
+      }
+      const size = /^[1-9]\d{0,3}$/.test(width) ? ` width="${width}"` : '';
+      return save(`<img src="${esc(src)}" alt="${esc(alt)}"${size} referrerpolicy="no-referrer">`);
+    }
+    function anchor(label, url) {
+      if (/^#[^\s]+$/.test(url)) return save(`<a href="#projects/${esc(project.id)}/readme" data-section="${esc(url.slice(1))}">${label}</a>`);
+      if (!/^(?:https?:\/\/|mailto:)[^\s\\]+$/i.test(url)) {
+        const name = relative(url);
+        if (!name || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(project.repoUrl)) return label;
+        url = project.repoUrl + '/blob/HEAD/' + name.split('/').map(encodeURIComponent).join('/');
+      }
+      return save(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+    }
+    let s = raw.replace(/`([^`\n]+)`/g, (_, code) => save(`<code>${esc(code)}</code>`));
+    s = s.replace(/<img\s+([^<>\n]+)>/gi, (_, attrs) => {
+      const fields = Object.create(null);
+      for (const pair of attrs.matchAll(/(?:^|\s)(src|alt|width)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) {
+        fields[pair[1].toLowerCase()] = pair[2] ?? pair[3] ?? pair[4];
+      }
+      return image(fields.src || '', fields.alt || '', fields.width);
+    });
+    s = s.replace(/!\[([^\[\]\n]*)\]\((<[^>\n]+>|(?:[^\s()]|\([^\s()]*\))+)(?:\s+["'][^"'\n]*["'])?\)/g,
+      (_, alt, url) => image(url.replace(/^<|>$/g, ''), alt));
+    s = s.replace(/\[([^\[\]\n]+)\]\(((?:[^\s()]|\([^\s()]*\))+)(?:\s+["'][^"'\n]*["'])?\)/g, (_, label, url) => {
+      // 只在标签正文中展开此前生成的代码/图片，属性内永不展开占位符。
+      const body = format(label).replace(/\0T(\d+)\0/g, (_, i) => tokens[i]);
+      return anchor(body, url);
+    });
+    s = s.replace(/(^|[\s(])(https?:\/\/[^\s<>"')]+)/g, (_, pre, url) => pre + anchor(esc(url), url));
+    return format(s).replace(/\0T(\d+)\0/g, (_, i) => tokens[i]);
+  }
+
+  /** 默认保留笔记和旧会话的语法。README 共用块解析，使用独立的行内转义和只读列表。 */
+  function renderMarkdown(src, { project } = {}) {
     let text = String(src ?? '').replace(/\r\n?/g, '\n');
     if (!text.trim()) return '';
+    const inline = project ? line => readmeInline(line, project) : renderInline;
+    const quotePrefix = project ? /^\s*>\s?/ : /^\s*&gt;\s?/;
+    if (project) text = text.replace(/\0/g, '\uFFFD');
 
     // 1) 抽出围栏代码块
     const blocks = [];
-    text = text.replace(/```([\w+#.-]*)\n?([\s\S]*?)```/g, (_, lang, body) => {
+    const codeBlock = (lang, body) => {
       const cls = lang ? ` class="language-${esc(lang)}"` : '';
       blocks.push(`<pre class="md-code"><code${cls}>${esc(body.replace(/\n$/, ''))}</code></pre>`);
-      // 保留原文行号，避免代码块之后的待办勾选错行。
-      return `\u0000B${blocks.length - 1}\u0000` + '\n'.repeat((_.match(/\n/g) || []).length);
-    });
-
-    // 2) 整体转义（此后原文里的标签都变成实体）
-    text = esc(text);
+      return `\u0000B${blocks.length - 1}\u0000`;
+    };
+    if (project) {
+      // 即使读取上限截在代码中间，余下的内容也仍按代码转义。
+      text = text.replace(/^ {0,3}(`{3,}|~{3,})[ \t]*([\w+#.-]*)[^\n]*\n([\s\S]*?)(?:^ {0,3}\1[ \t]*$|(?![\s\S]))/gm,
+        (_, fence, lang, body) => codeBlock(lang, body));
+    } else {
+      // 保留笔记原文行号，避免代码块之后的待办勾选错行。
+      text = esc(text.replace(/```([\w+#.-]*)\n?([\s\S]*?)```/g, (match, lang, body) =>
+        codeBlock(lang, body) + '\n'.repeat((match.match(/\n/g) || []).length)));
+    }
 
     const lines = text.split('\n');
     const out = [];
     let i = 0;
     let para = [];
-    let listStack = []; // { type:'ul'|'ol' }
+    const listStack = [];
+    const inlineLines = rows => project ? rows.map(inline).join('<br />') : inline(rows.join('\n')).replace(/\n/g, '<br />');
+    const tableRow = row => project ? row.includes('|') : /^\s*\|.*\|\s*$/.test(row);
+    const cells = row => row.trim().replace(/^\||\|$/g, '').split(project ? /(?<!\\)\|/ : '|')
+      .map(c => project ? c.trim().replace(/\\\|/g, '|') : c.trim());
 
     const flushPara = () => {
       if (!para.length) return;
-      out.push(`<p>${renderInline(para.join('\n')).replace(/\n/g, '<br />')}</p>`);
+      out.push(`<p>${inlineLines(para)}</p>`);
       para = [];
     };
-    const closeLists = () => {
-      while (listStack.length) out.push(listStack.pop() === 'ol' ? '</ol>' : '</ul>');
+    const closeLists = (indent = -1) => {
+      while (listStack.length && (!project || listStack.at(-1).indent > indent)) {
+        const list = listStack.pop();
+        out.push(project ? `</li></${list.type}>` : `</${list}>`);
+      }
     };
 
     while (i < lines.length) {
@@ -124,7 +192,7 @@
       if (h) {
         flushPara(); closeLists();
         const lvl = h[1].length;
-        out.push(`<h${lvl} class="md-h">${renderInline(h[2])}</h${lvl}>`);
+        out.push(`<h${lvl} class="md-h">${inline(h[2])}</h${lvl}>`);
         i += 1; continue;
       }
 
@@ -136,39 +204,60 @@
       }
 
       // 引用与 Obsidian Callout (> [!NOTE] 标题)
-      if (/^\s*&gt;\s?/.test(line)) {
+      if (quotePrefix.test(line)) {
         flushPara(); closeLists();
         const quote = [];
-        while (i < lines.length && /^\s*&gt;\s?/.test(lines[i])) {
-          quote.push(lines[i].replace(/^\s*&gt;\s?/, ''));
+        while (i < lines.length && quotePrefix.test(lines[i])) {
+          quote.push(lines[i].replace(quotePrefix, ''));
           i += 1;
         }
         const calloutM = quote[0] && quote[0].match(/^\[!([A-Za-z]+)\][+-]?\s*(.*)$/);
-        if (calloutM) {
+        if (calloutM && !project) {
           const kind = calloutM[1].toLowerCase();
           const cTitle = calloutM[2].trim() || calloutM[1].toUpperCase();
           const rest = quote.slice(1).join('\n');
           out.push(`<blockquote class="md-quote md-callout md-callout-${kind}"><div class="md-callout-title">${renderInline(cTitle)}</div>${rest ? `<div class="md-callout-body">${renderInline(rest).replace(/\n/g, '<br />')}</div>` : ''}</blockquote>`);
         } else {
-          out.push(`<blockquote class="md-quote">${renderInline(quote.join('\n')).replace(/\n/g, '<br />')}</blockquote>`);
+          out.push(`<blockquote class="md-quote">${inlineLines(quote)}</blockquote>`);
         }
         continue;
       }
 
       // 表格（| a | b |  + |---|---|）
-      if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
+      const divider = lines[i + 1];
+      if (tableRow(line) && divider && (project
+        ? tableRow(divider) && cells(divider).every(c => /^:?-+:?$/.test(c))
+        : /^\s*\|[\s:|-]+\|\s*$/.test(divider))) {
         flushPara(); closeLists();
-        const cells = (row) => row.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
         const head = cells(line);
         i += 2;
         const body = [];
-        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { body.push(cells(lines[i])); i += 1; }
+        while (i < lines.length && tableRow(lines[i])) { body.push(cells(lines[i])); i += 1; }
+        if (project) out.push('<div class="readme-table" tabindex="0">');
         out.push('<table class="md-table"><thead><tr>'
-          + head.map((c) => `<th>${renderInline(c)}</th>`).join('')
+          + head.map((c) => `<th>${inline(c)}</th>`).join('')
           + '</tr></thead><tbody>'
-          + body.map((r) => `<tr>${r.map((c) => `<td>${renderInline(c)}</td>`).join('')}</tr>`).join('')
+          + body.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')
           + '</tbody></table>');
+        if (project) out.push('</div>');
         continue;
+      }
+
+      const item = project && line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+      if (item) {
+        flushPara();
+        const indent = item[1].replace(/\t/g, '    ').length;
+        const type = /^\d/.test(item[2]) ? 'ol' : 'ul';
+        closeLists(indent);
+        if (listStack.at(-1)?.indent === indent && listStack.at(-1).type !== type) closeLists(indent - 1);
+        if (listStack.at(-1)?.indent !== indent) {
+          listStack.push({ indent, type });
+          out.push(`<${type} class="md-list">`);
+        } else out.push('</li>');
+        const task = item[3].match(/^\[([ xX])\]\s+(.*)$/);
+        out.push(task ? `<li class="md-task"><input type="checkbox" disabled${task[1] === ' ' ? '' : ' checked'}> ${inline(task[2])}`
+          : `<li>${inline(item[3])}`);
+        i += 1; continue;
       }
 
       // 有序列表

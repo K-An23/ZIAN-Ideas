@@ -5,6 +5,7 @@ const {setTimeout: sleep}=require('node:timers/promises');
 const help=`ZIAN-Ideas | node bin/cli.js COMMAND
   status                     服务版本、调度与调研状态
   projects                   项目清单
+  project readme ID          读取登记项目的 README 正文、文件信息与截断状态
   topics                     热点与想法的来源进度
   reports [ID] [--all]       最近的日报及优先推荐，--all 包括其余来源
   research ID|ideas [--recheck]  触发并等待，ideas 串行调研全部启用的想法
@@ -19,13 +20,17 @@ const help=`ZIAN-Ideas | node bin/cli.js COMMAND
 function invalid(){process.exitCode=2;throw Error(help);}
 function id(s){if(!/^[1-9][0-9]*$/.test(s)||!Number.isSafeInteger(+s)) invalid();return +s;}
 const port=process.env.ZIAN_PORT||8787;
-async function desk(body) {
+async function request(path,body) {
   if(!/^\d{1,5}$/.test(port))invalid();
   const options={redirect:'error',signal:AbortSignal.timeout(20000)};
   if(body)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  const response=await fetch('http://127.0.0.1:'+port+'/api/desk',options);
+  const response=await fetch('http://127.0.0.1:'+port+path,options);
   const data=await response.json();
   if(!response.ok)throw Error(data.error||'HTTP '+response.status);
+  return data;
+}
+async function desk(body) {
+  const data=await request('/api/desk',body);
   const state=body?data.deskState:data;
   if(!Array.isArray(state?.topics))throw Error('无法识别 ZIAN-Ideas 服务');
   return state;
@@ -59,11 +64,17 @@ async function run(args) {
   const [cmd,arg,...rest]=args;
   if(!cmd||cmd==='--help'||cmd==='help')return console.log(help);
   const output=data=>console.log(JSON.stringify(data));
+  if(cmd==='project' && arg==='readme' && rest.length===1){
+    const projectId=id(rest[0]);
+    const data=await request('/api/projects/'+projectId+'/readme');
+    if(data.project?.id!==projectId || typeof data.content!=='string')throw Error('无法识别项目 README');
+    return output(data);
+  }
   if(cmd==='inbox')return output(await inbox(arg,rest));
   if(args.length===1 && ['status','projects','topics'].includes(cmd)){
     const s=await desk();
     if(cmd==='topics')return output(s.topics.map(topic));
-    if(cmd==='projects')return output(s.projects.map(({id,title,stage,version})=>({id,title,stage,version})));
+    if(cmd==='projects')return output(s.projects.map(({id,title,stage,version,displayVersion})=>({id,title,stage,version:displayVersion||version})));
     return output({version:s.appVersion,port:+port,clock:s.settings.clock,ai:!!s.settings.ai,
       topics:s.topics.length,busy:s.topics.filter(t=>t.busy).map(t=>t.id),
       ideas:s.topics.filter(t=>t.note && t.active).length,reports:s.bulletins.length});

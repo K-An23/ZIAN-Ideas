@@ -1,6 +1,6 @@
 {
   "name": "zian-ideas",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "description": "本地想法记录、项目手册与独立热点追踪",
   "main": "src/server.js",
