@@ -1979,18 +1979,23 @@ function renderNotesWorkspace(root) {
         noteBtn.setAttribute('aria-label', noteBtn.title);
 
         const clearBtn = button(acts, '×', () => {
-          const norm = cur.body.replace(/\r\n?/g, '\n');
-          if (norm.slice(mk.start, mk.end).includes(mk.innerRaw)) {
-            const top = canvas.scrollTop;
-            cur.body = norm.slice(0, mk.start) + mk.innerRaw + norm.slice(mk.end);
-            lastMarks = '';
-            changed();
-            editor?.rerender?.();
-            canvas.scrollTop = top;
+          let norm = cur.body.replace(/\r\n?/g, '\n');
+          const spans = [...(mk.spans || [{ start: mk.start, end: mk.end, innerRaw: mk.innerRaw }])]
+            .sort((a, b) => b.start - a.start);
+          const top = canvas.scrollTop;
+          for (const sp of spans) {
+            if (norm.slice(sp.start, sp.end).includes(sp.innerRaw)) {
+              norm = norm.slice(0, sp.start) + sp.innerRaw + norm.slice(sp.end);
+            }
           }
+          cur.body = norm;
+          lastMarks = '';
+          changed();
+          editor?.rerender?.();
+          canvas.scrollTop = top;
         }, 'mark-act-btn danger');
-        clearBtn.title = '清除此条高亮/划线（保留原文）';
-        clearBtn.setAttribute('aria-label', clearBtn.title);
+        clearBtn.title = mk.spans?.length > 1 ? `整体清除这 ${mk.spans.length} 段标记（保留原文）` : '清除此条高亮/划线（保留原文）';
+        clearBtn.setAttribute('aria-label', '清除此条高亮/划线（保留原文）');
 
         const noteSlot = node(card, 'div', '');
         const renderNotePreview = () => {
@@ -2013,7 +2018,10 @@ function renderNotesWorkspace(root) {
             const clean = ta.value.replace(/-->/g, '—>').trim();
             const norm = cur.body.replace(/\r\n?/g, '\n');
             const wrapped = mk.kind === 'mark' ? `==${mk.innerRaw}==` : `<u>${mk.innerRaw}</u>`;
-            const nextChunk = clean ? `${wrapped}<!-- note: ${clean} -->` : wrapped;
+            const metaParts = [];
+            if (mk.gid) metaParts.push(`gid:${mk.gid}`);
+            if (clean) metaParts.push(`note: ${clean}`);
+            const nextChunk = metaParts.length ? `${wrapped}<!-- ${metaParts.join(' ')} -->` : wrapped;
             const top = canvas.scrollTop;
             cur.body = norm.slice(0, mk.start) + nextChunk + norm.slice(mk.end);
             lastMarks = '';
@@ -2344,7 +2352,9 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
       }
 
       if (segments.length > 1) {
-        // 跨段：逐段在代码块外顺序包裹，保留 Markdown 段落结构
+        // 跨段：逐段包裹并挂载同一 gid，左侧自动合并为同一张批注卡片
+        const gid = Math.random().toString(36).slice(2, 8);
+        const tag = `<!-- gid:${gid} -->`;
         let cursor = 0;
         let out = '';
         let matched = 0;
@@ -2358,7 +2368,7 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
           const already = kind === 'mark'
             ? (before.endsWith('==') && after.startsWith('=='))
             : (before.endsWith('<u>') && after.startsWith('</u>'));
-          out += before + (already ? inner : (kind === 'mark' ? `==${inner}==` : `<u>${inner}</u>`));
+          out += before + (already ? inner : (kind === 'mark' ? `==${inner}==${tag}` : `<u>${inner}</u>${tag}`));
           cursor = end;
           matched++;
         }

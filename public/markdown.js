@@ -69,8 +69,8 @@
     // 自由划线：仅允许无属性的 <u>...</u>（防 XSS）
     s = s.replace(/&lt;u&gt;([\s\S]*?)&lt;\/u&gt;/g, '<u class="md-underline">$1</u>');
 
-    // 隐藏批注元数据注释（在左侧高亮批注栏展示，正文阅读保持干净）
-    s = s.replace(/&lt;!--\s*note:[\s\S]*?--&gt;/g, '');
+    // 隐藏批注/分组元数据注释（在左侧高亮批注栏展示，正文阅读保持干净）
+    s = s.replace(/&lt;!--\s*(?:gid:|note:)[\s\S]*?--&gt;/g, '');
 
     // 粗体 / 斜体 / 删除线 / 高亮
     s = s.replace(/==([^=\n]+)==/g, '<mark class="md-mark">$1</mark>');
@@ -444,9 +444,9 @@
     return out;
   }
 
-  /** 提取正文中的高亮（==...==）与自由划线（<u>...</u>）及其批注 <!-- note: ... -->，跳过代码块 */
+  /** 提取正文中的高亮（==...==）与自由划线（<u>...</u>）及其批注/跨段分组，跳过代码块 */
   function extractHighlights(src) {
-    const out = [];
+    const rawItems = [];
     const textAll = String(src ?? '').replace(/\r\n?/g, '\n');
     const blocks = splitBlocks(textAll);
     const linesAll = textAll.split('\n');
@@ -460,27 +460,56 @@
       lines.forEach((ln, offset) => {
         const lineNo = b.startLine + offset;
         const base = lineOffsets[lineNo] ?? 0;
-        const hits = [];
-        const re = /(==([^=\n]+)==|<u>([\s\S]*?)<\/u>)(?:<!--\s*note:([\s\S]*?)-->)?/g;
+        const re = /(==([^=\n]+)==|<u>([\s\S]*?)<\/u>)(?:<!--([\s\S]*?)-->)?/g;
         for (const m of ln.matchAll(re)) {
           const isMark = m[2] !== undefined;
           const innerRaw = isMark ? m[2] : m[3];
           const text = innerRaw.replace(/\*\*/g, '').replace(/\n/g, ' ').trim();
-          const note = m[4] ? m[4].trim() : '';
+          const meta = m[4] || '';
+          const gidM = meta.match(/(?:^|\s)gid:([a-zA-Z0-9_-]+)/);
+          const noteM = meta.match(/(?:^|\s)note:([\s\S]*)$/);
+          const gid = gidM ? gidM[1] : '';
+          const note = noteM ? noteM[1].trim() : '';
           if (text) {
-            hits.push({
+            rawItems.push({
               kind: isMark ? 'mark' : 'underline',
               text,
               innerRaw,
               note,
+              gid,
               line: lineNo,
               start: base + m.index,
               end: base + m.index + m[0].length,
             });
           }
         }
-        for (const h of hits) out.push(h);
       });
+    }
+    // 合并具有相同 gid 的跨段标记为同一张卡片
+    const out = [];
+    const byGid = new Map();
+    for (const item of rawItems) {
+      const span = { kind: item.kind, innerRaw: item.innerRaw, start: item.start, end: item.end };
+      if (item.gid && byGid.has(item.gid)) {
+        const group = byGid.get(item.gid);
+        group.text += '\n' + item.text;
+        if (!group.note && item.note) group.note = item.note;
+        group.spans.push(span);
+      } else {
+        const entry = {
+          kind: item.kind,
+          text: item.text,
+          innerRaw: item.innerRaw,
+          note: item.note,
+          gid: item.gid,
+          line: item.line,
+          start: item.start,
+          end: item.end,
+          spans: [span],
+        };
+        if (item.gid) byGid.set(item.gid, entry);
+        out.push(entry);
+      }
     }
     return out;
   }
