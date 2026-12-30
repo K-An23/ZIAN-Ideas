@@ -859,6 +859,7 @@ async function openNoteByRef(tagId, relPath) {
 
 function resetReader() {
   ++notesUi.ticket;
+  notesUi.reader?.dispose?.();
   notesUi.currentNote = null;
   notesUi.order = [];
   notesUi.reader = null;
@@ -1918,6 +1919,7 @@ function renderNotesWorkspace(root) {
   });
   function switchMode(mode) {
     if (editor && mode === notesUi.mode) return;
+    editor?.dispose?.();
     closeFloatingMenu();
     const top = canvas.scrollTop;
     notesUi.mode = mode;
@@ -2052,7 +2054,7 @@ function renderNotesWorkspace(root) {
   swatchBtns.push(['', resetBtn]);
   syncColorUi();
 
-  notesUi.reader = { syncTitle, rename, focusBody, switchMode, closePrefs, refit };
+  notesUi.reader = { syncTitle, rename, focusBody, switchMode, closePrefs, refit, dispose: () => editor?.dispose?.() };
   applyPrefs();
   syncTitle();
   switchMode(notesUi.mode);
@@ -2087,8 +2089,132 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
   }
   if (notesUi.mode === 'preview') {
     const read = node(body, 'div', '', 'md-render editorial-read');
-    read.innerHTML = cur.body.trim() ? mdHtml(cur.body) : '<p class="sub">暂无正文，按 Ctrl+E 开始撰写。</p>';
-    bindTasks(read, () => cur.body, text => { cur.body = text; changed(); });
+    let previewBar = null;
+    const hidePreviewBar = () => { if (previewBar) previewBar.hidden = true; };
+    const paintRead = () => {
+      const top = canvas.scrollTop;
+      read.innerHTML = cur.body.trim() ? mdHtml(cur.body) : '<p class="sub">暂无正文，按 Ctrl+E 开始撰写。</p>';
+      bindTasks(read, () => cur.body, text => { cur.body = text; changed(); });
+      canvas.scrollTop = top;
+    };
+    paintRead();
+
+    function applyPreviewMark(kind, text, occurrence) {
+      if (!text) return false;
+      const src = cur.body;
+      // 跳过围栏代码块，避免误伤代码内容
+      const fenceRe = /```[\s\S]*?```/g;
+      const protectedRanges = [];
+      for (const fm of src.matchAll(fenceRe)) protectedRanges.push([fm.index, fm.index + fm[0].length]);
+      const inCode = idx => protectedRanges.some(([a, b]) => idx >= a && idx < b);
+
+      if (kind === 'clear') {
+        const escTxt = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(`==(${escTxt})==|<u>(${escTxt})<\\/u>`);
+        const next = src.replace(re, '$1$2');
+        if (next === src) return false;
+        cur.body = next;
+        changed();
+        paintRead();
+        return true;
+      }
+
+      let foundIdx = -1;
+      let seen = 0;
+      let pos = 0;
+      while ((pos = src.indexOf(text, pos)) !== -1) {
+        if (!inCode(pos)) {
+          if (seen === occurrence) { foundIdx = pos; break; }
+          seen++;
+        }
+        pos += text.length;
+      }
+      if (foundIdx === -1) return false;
+      const before = src.slice(0, foundIdx);
+      const after = src.slice(foundIdx + text.length);
+      if (kind === 'mark') {
+        if (before.endsWith('==') && after.startsWith('==')) return true;
+        cur.body = `${before}==${text}==${after}`;
+      } else {
+        if (before.endsWith('<u>') && after.startsWith('</u>')) return true;
+        cur.body = `${before}<u>${text}</u>${after}`;
+      }
+      changed();
+      paintRead();
+      return true;
+    }
+
+    function ensurePreviewBar() {
+      if (previewBar) return previewBar;
+      const bar = document.createElement('div');
+      bar.className = 'sel-format-bar';
+      bar.hidden = true;
+      bar.setAttribute('role', 'toolbar');
+      bar.setAttribute('aria-label', '阅读标记工具条');
+      bar.onmousedown = e => e.preventDefault();
+      document.body?.append?.(bar);
+      previewBar = bar;
+      return bar;
+    }
+
+    function checkPreviewSelection() {
+      const sel = window.getSelection?.();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) { hidePreviewBar(); return; }
+      const range = sel.getRangeAt(0);
+      if (!read.contains(range.commonAncestorContainer)) { hidePreviewBar(); return; }
+      const text = sel.toString().trim();
+      if (!text || text.includes('\n')) { hidePreviewBar(); return; }
+      const rect = range.getBoundingClientRect?.();
+      if (!rect || (!rect.width && !rect.height)) { hidePreviewBar(); return; }
+
+      // 计算选区在正文纯文本中第几次出现，避免误标同词
+      let occ = 0;
+      try {
+        const pre = range.cloneRange();
+        pre.selectNodeContents(read);
+        pre.setEnd(range.startContainer, range.startOffset);
+        const beforeText = pre.toString();
+        let p = 0;
+        while ((p = beforeText.indexOf(text, p)) !== -1) { occ++; p += text.length; }
+      } catch {}
+
+      const parentEl = range.commonAncestorContainer.nodeType === 1
+        ? range.commonAncestorContainer
+        : range.commonAncestorContainer.parentElement;
+      const isMarked = Boolean(parentEl?.closest?.('mark.md-mark, u.md-underline'));
+
+      const bar = ensurePreviewBar();
+      bar.replaceChildren();
+      const mk = (label, title, action) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'sf-btn';
+        b.textContent = label;
+        b.title = title;
+        b.onmousedown = e => e.preventDefault();
+        b.onclick = () => {
+          applyPreviewMark(action, text, occ);
+          sel.removeAllRanges();
+          hidePreviewBar();
+        };
+        bar.append(b);
+      };
+      mk('高亮', '高亮选中内容 (==...==)', 'mark');
+      mk('划线', '给选中内容加下划线 (<u>...</u>)', 'underline');
+      if (isMarked) mk('清除', '清除此处高亮/划线', 'clear');
+      bar.hidden = false;
+      const bw = bar.offsetWidth || 160;
+      bar.style.left = `${Math.max(8, Math.min(window.innerWidth - bw - 8, rect.left + (rect.width - bw) / 2))}px`;
+      bar.style.top = `${rect.top > 56 ? rect.top - 44 : Math.min(window.innerHeight - 48, rect.bottom + 8)}px`;
+    }
+
+    read.addEventListener?.('mouseup', () => setTimeout(checkPreviewSelection, 0));
+    read.addEventListener?.('keyup', () => setTimeout(checkPreviewSelection, 0));
+    canvas.addEventListener?.('scroll', hidePreviewBar, { passive: true });
+    const onDocDown = e => {
+      if (!previewBar?.contains(e.target) && !read.contains(e.target)) hidePreviewBar();
+    };
+    document.addEventListener?.('mousedown', onDocDown);
     return {
       jump: (h, index) => {
         if (h?.highlight && h.text) {
@@ -2103,6 +2229,11 @@ function renderNoteBody(body, cur, canvas, fit, changed, title) {
           }
         }
         scrollToTop(read.querySelectorAll('.md-h')[index], 22);
+      },
+      dispose: () => {
+        hidePreviewBar();
+        previewBar?.remove();
+        document.removeEventListener?.('mousedown', onDocDown);
       },
     };
   }
