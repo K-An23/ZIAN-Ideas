@@ -888,13 +888,17 @@ body.is-notes-workspace #error:not(:empty) {
 .sel-format-bar .ed-color-picker { width: 20px; height: 20px; flex-shrink: 0; }
 .ed-seg span { padding: 0 6px; }
 .reader-dock {
-  position: absolute; z-index: 10; bottom: 12px; left: 50%; transform: translateX(-50%);
-  display: flex; align-items: center; gap: 7px; padding: 5px 8px; white-space: nowrap;
-  border-radius: 999px; background: var(--ed-elevated); backdrop-filter: blur(16px);
-  border: 1px solid var(--ed-hairline); box-shadow: 0 8px 32px #2118061a;
-  color: var(--ed-ink-2); font-size: 12px;
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px; white-space: nowrap;
+  border-radius: 999px; background: var(--surface-soft);
+  border: 1px solid rgba(31, 92, 72, 0.08);
+  color: var(--ed-ink-2); font-size: 12px; font-variant-numeric: tabular-nums;
 }
-.reader-dock button { border-radius: 999px; border: 0; background: transparent; padding: 5px 11px; font-size: 13px; }
+.reader-dock span { padding: 0 5px; color: var(--ed-ink-2); }
+.reader-dock button {
+  border-radius: 999px; border: 0; background: transparent;
+  padding: 4px 9px; font-size: 12.5px; color: var(--ed-ink);
+}
+.reader-dock button:hover:not(:disabled) { background: var(--ed-paper); box-shadow: var(--shadow-sm); }
 .obs-aside {
   position: absolute; z-index: 20; top: 68px; left: 14px; bottom: 72px; width: min(255px, 88%);
   overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; overflow-wrap: anywhere;
@@ -911,7 +915,6 @@ body.is-notes-workspace #error:not(:empty) {
   .obs-aside::-webkit-scrollbar { width: 4px; }
   .obs-aside::-webkit-scrollbar-thumb { background: rgba(31, 92, 72, 0.16); border-radius: 999px; }
   .obs-workspace.has-outline .obs-canvas-scroll { padding-left: 258px; }
-  .obs-workspace.has-outline .reader-dock { left: calc(50% + 120px); }
 }
 .obs-aside .obs-aside-sec + .obs-aside-sec {
   margin-top: 22px; padding-top: 16px; border-top: 1px solid rgba(31, 92, 72, 0.08);
@@ -962,7 +965,7 @@ body.is-notes-workspace .obs-menu-item > small { flex-shrink: 0; }
   body.is-notes-workspace header { gap: 6px; padding: 8px 0; margin-bottom: 8px; }
   body.is-notes-workspace .brand-mark { font-size: 16px; gap: 6px; }
   body.is-notes-workspace #tabs button { padding: 5px 11px; }
-  .obs-canvas-scroll { padding: 10px 5px 86px; }
+  .obs-canvas-scroll { padding: 10px 5px 40px; }
   .obs-doc-hero, .obs-doc-body { padding: 20px 18px 0; }
   .obs-doc-hero { padding-bottom: 15px; }
   .obs-props { gap: 4px; }

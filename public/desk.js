@@ -1710,6 +1710,16 @@ function renderNotesWorkspace(root) {
   const status = node(topbar, 'span', notesUi.saveStatus);
   status.id = 'obs-save-indicator';
   status.setAttribute('role', 'status');
+  const order = notesUi.order;
+  const index = order.findIndex(n => sameNote(n, cur));
+  const dock = node(topbar, 'div', '', 'reader-dock');
+  function turn(step) {
+    const next = order[(index + step + order.length) % order.length];
+    return openNoteByRef(next.tagId, next.relPath);
+  }
+  button(dock, '← 上一篇', () => turn(-1)).disabled = order.length < 2;
+  node(dock, 'span', `${index + 1} / ${order.length}`);
+  button(dock, '下一篇 →', () => turn(1)).disabled = order.length < 2;
   button(topbar, '快速跳转', openQuickSwitcherModal, 'obs-icon-btn jump-note').title = '快速跳转 (Ctrl+K / Ctrl+P)';
   const seg = node(topbar, 'div', '', 'mode-seg');
 
@@ -1980,17 +1990,6 @@ function renderNotesWorkspace(root) {
   resetBtn.title = '恢复当前纸色默认文字颜色';
   swatchBtns.push(['', resetBtn]);
   syncColorUi();
-
-  const order = notesUi.order;
-  const index = order.findIndex(n => sameNote(n, cur));
-  const dock = node(ws, 'div', '', 'reader-dock');
-  function turn(step) {
-    const next = order[(index + step + order.length) % order.length];
-    return openNoteByRef(next.tagId, next.relPath);
-  }
-  button(dock, '← 上一篇', () => turn(-1)).disabled = order.length < 2;
-  node(dock, 'span', `${index + 1} / ${order.length}`);
-  button(dock, '下一篇 →', () => turn(1)).disabled = order.length < 2;
 
   notesUi.reader = { syncTitle, rename, focusBody, switchMode, closePrefs, refit };
   applyPrefs();
