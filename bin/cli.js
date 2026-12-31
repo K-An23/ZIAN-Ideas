@@ -15,6 +15,9 @@ const help=`ZIAN-Ideas | node bin/cli.js COMMAND
   reports [ID] [--all]       最近的日报及优先推荐，--all 包括其余来源
   research ID|ideas [--recheck]  触发并等待，ideas 串行调研全部启用的想法
   rate REPORT URL yes|no|clear   评价来源，合并的来源使用 reportId
+  inbox jobs | guide ID [codebuddy|deepseek] [MODEL] | result ID
+  inbox recommend [codebuddy|deepseek] [ID ...]  自选最多 12 篇，默认从最近匹配中选
+  inbox zotero 分类路径 ID ...    通过 Quick Import 导入 PDF，最多 30 篇
   inbox status | sync        查询每日缺口与统计，或等待 phone-rss 只读同步
   inbox list [--view matched|today|backfill|unread|saved|all]
     [--topic ID] [--kind new|cross|replace] [--category cs.AI|cs.LG|cs.CL|cs.CV|cs.CR]
@@ -45,6 +48,16 @@ function topic(t){
     busy:t.busy,checked:t.checked,status:t.status,progress:t.progress};
 }
 async function inbox(cmd,args){
+  if(cmd==='jobs' && !args.length)return request('/api/papers');
+  if(cmd==='result' && args.length===1)return request('/api/papers?id='+encodeURIComponent(args[0]));
+  if(cmd==='guide' && args.length>=1 && args.length<=3)
+    return request('/api/papers',{action:'guide',ids:[args[0]],provider:args[1],model:args[2]});
+  if(cmd==='recommend') {
+    const provider=['codebuddy','deepseek'].includes(args[0])?args.shift():'codebuddy';
+    return request('/api/papers',{action:'recommend',provider,ids:args.length?args:undefined});
+  }
+  if(cmd==='zotero' && args.length>=2)
+    return request('/api/papers',{action:'zotero',collection:args[0],ids:args.slice(1)});
   if(!['list','sync','status'].includes(cmd)||!/^\d{1,5}$/.test(port)||args.length%2||cmd!=='list'&&args.length)invalid();
   const params=new URLSearchParams();
   if(cmd==='status')params.set('status','1');

@@ -193,4 +193,4 @@ async function submit(params, req) {
   return job;
 }
 
-module.exports = { status, submit };
+module.exports = { writeWithCodeBuddy, writeWithDeepSeek, status, submit };

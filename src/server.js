@@ -223,6 +223,16 @@ async function handleApi(req, res, url) {
     });
     return require('node:stream/promises').pipeline(file.createReadStream(), res);
   }
+  if (p === '/api/papers') {
+    if (!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) return error(res,403,'仅允许本机访问');
+    if (method !== 'GET' && method !== 'POST') return error(res,405,'方法不支持');
+    if (method === 'POST' && req.headers['content-type']?.split(';')[0] !== 'application/json') return error(res,415,'请使用 JSON');
+    try {
+      const body = method === 'POST' ? await readBody(req) : null;
+      const result = require('./paper-library').handle(url.searchParams, body, require('./desk').inbox);
+      return json(res,200,result);
+    } catch (err) { return error(res,400,err.message); }
+  }
   if (p === '/api/inbox') {
     const {inbox} = require('./desk');
     try {

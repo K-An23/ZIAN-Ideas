@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ZIAN Ideas · 本地项目与灵感工作台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/inbox.css">
 <link rel="stylesheet" href="/readme.css">
 <style>
 :root {
@@ -1432,12 +1431,30 @@ s { overflow-wrap: anywhere; color: var(--ink-3); }
   body:has(#view.hot-mode) main {padding-bottom:8px}
   #view.hot-mode #hot-workspace {height:calc(100dvh - 133px)}
 }
+body:has(#view.hot-mode) header {margin-bottom:6px}
+#view.hot-mode .hot-switch {display:flex;align-items:center;gap:5px;margin:0 0 9px;overflow:auto;scrollbar-width:none}
+#view.hot-mode .hot-switch button {font-weight:500;font-size:14px;color:var(--ink-2);border-radius:20px;padding:8px 14px;flex:none}
+#view.hot-mode .hot-switch .current {background:#fffefa;color:var(--brand);font-weight:600;box-shadow:0 1px 4px #20372b14}
+.hot-switch svg {width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#view.hot-mode #hot-workspace,#paper-inbox {height:calc(100dvh - 145px);min-height:390px}
+#paper-inbox {display:block;border:0;width:100%;border-radius:21px;box-shadow:0 12px 36px #223c2d10}
+body:has(#view.hot-mode) main {padding-bottom:12px}
+@media(max-width:720px){
+  #view.hot-mode .hot-switch {justify-content:space-between;gap:0}
+  #view.hot-mode .hot-switch button {font-size:clamp(11px,3.2vw,13px);padding:7px 5px}
+  #view.hot-mode .hot-switch svg {display:none}
+  #view.hot-mode #hot-workspace,#paper-inbox {height:calc(100dvh - 166px)}
+  body:has(#view.hot-mode) main {padding-inline:8px}
+  body:has(#view.hot-mode) .brand-mark {font-size:14px}
+  #hot-actions {gap:1px}
+  #hot-actions button.icon {width:28px;padding:5px}
+}
 </style>
 </head>
 <body>
 <main>
   <header>
-    <div class="brand-mark"><span class="brand-dot">🌱</span><span>ZIAN Ideas</span><span class="ver-pill" id="app-version">v0.7.0</span></div>
+    <div class="brand-mark"><span class="brand-dot">🌱</span><span>ZIAN Ideas</span><span class="ver-pill" id="app-version">v0.9.0</span></div>
     <nav id="tabs"></nav>
     <small id="date"></small>
     <div id="hot-actions" hidden></div>
@@ -1537,7 +1554,6 @@ s { overflow-wrap: anywhere; color: var(--ink-3); }
 <g stroke="#36684e" stroke-width="2" fill="none"><path d="M138 25q5-3 10 2q2-6 8-7M158 38q4-2 7 2q1-4 6-5"/><path d="M288 91V64m-8 20 8-9 8 9m-15-8 7-9 7 9M305 85V58m-8 20 8-9 8 9m-15-8 7-9 7 9"/></g><rect width="120" height="114" fill="url(#fade)"/>
 </svg></template>
 <script src="/markdown.js"></script>
-<script src="/inbox.js"></script>
 <script src="/desk.js"></script>
 </body>
 </html>

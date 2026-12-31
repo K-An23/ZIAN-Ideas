@@ -1,4 +1,4 @@
-# ZIAN Ideas · 0.7.0
+# ZIAN Ideas · 0.9.0
 
 ![使用示例记录的项目手册](docs/images/projects.png)
 
@@ -47,19 +47,28 @@ Agent 可运行 `node bin/cli.js video tags` 查看标签 ID，`node bin/cli.js 
 
 ### 论文收件箱
 
-在「热点」右上角打开[论文收件箱](http://127.0.0.1:8787/#topics/inbox)，可随时返回原时间线。默认按已启用的热点和想法检索词在本机匹配标题与摘要。尚未设好主题时，切到「全部归档」也能按分类、公告、关键词或 arXiv ID 查找。点击「展开摘要」阅读，点击编号打开 arXiv。已读和收藏保存在本机 SQLite，「全部已读」覆盖当前筛选结果的所有页。
+「项目、想法、热点」仍是三个主入口。打开[热点时间线](http://127.0.0.1:8787/#topics)可以继续查看来源、追踪和管理热点。想法笔记已开启追踪并设有检索词时，可从「相关论文」进入匹配列表，也可以从论文列表回到笔记或时间线。
 
-- **今日新增**按最新归档日统计匹配论文，排除补收。日期看归档栏，与电脑日历日可能不同。
-- **离线补收**统计首次入库时来自旧日或后来补齐分类的匹配论文。保留补收记录，普通旧论文不会因日期变化转为补收。
-- **未读论文**统计所有尚未标为已读的匹配论文，与前两项有重叠。上方三个数字均可点击筛选。
+- [每日速览](http://127.0.0.1:8787/#topics/brief)按归档日看新增材料、匹配和优先阅读。点击统计或标题可进入对应论文。
+- [方向追踪](http://127.0.0.1:8787/#topics/directions)按检索词查看各研究方向的变化，点击日期格子查看命中的论文。
+- [论文收件箱](http://127.0.0.1:8787/#topics/inbox)支持按分类、公告、日期、标题、摘要和 arXiv 编号筛选。按 `Ctrl+K` 搜索全部归档。「最新匹配」不含补收，「离线补收」保留首次补齐的记录。已读、收藏和生成的导读保存在本机 SQLite。阅读笔记、自定义方向、筛选偏好和论文模型设置保存在当前浏览器。
 
-启动后后台检查一次，此后每四小时复查。也可点「立即同步」。电脑使用已登录的 GitHub CLI，只读核验私有仓库 `K-An23/ZIAN-arXiv-Daily` 的 `phone-rss` 分支，按日期和分类补齐五类公开 RSS。清单缺项、本机待核验和同步失败会分别提示。无网时保留已入库论文。此流程不依赖 GitHub Actions，不外发主题或笔记，不连接 Zotero / Quick Import，不下载 PDF。
+**中文导读与推荐**　选中单篇点击「生成导读」，或点「AI 推荐」从至多 12 篇候选里选出至多 3 篇加入优先阅读。也可批量勾选候选。导读依据摘要生成，点击「核对原句」可定位英文证据。预置 16 篇导读仅在归档中有对应论文和摘要原句时显示。模型按需调用，发送论文编号、标题、摘要、学科及命中的检索词。可在「模型与导入」选择本机 CodeBuddy 或设置了 `DEEPSEEK_API_KEY` 的 DeepSeek，后者默认使用 `ZIAN_DEEPSEEK_MODEL` 或 `deepseek-flash`。
+
+**Zotero**　打开装有 Quick Import 的 Zotero，点击导入并指定分类，默认存到 `ZIAN Ideas/论文待读`。每次最多 30 篇。工作台下载并检查 arXiv PDF，收到插件返回的条目键和附件键后才显示入库成功。插件未启动时可在「模型与导入」查看等待中的任务，也可单独导出 RIS。
+
+**数据来源**　启动时和之后每四小时由已登录的 GitHub CLI 只读核验私有仓库 `K-An23/ZIAN-arXiv-Daily` 的 `phone-rss` 分支，按日期和分类补齐五类公开 RSS。可从归档状态查看缺口或点击「立即同步」。无网时仍可阅读已有论文。归档同步不会调用模型或导入 Zotero。
 
 ```sh
 node bin/cli.js inbox status
 node bin/cli.js inbox sync
 node bin/cli.js inbox list --view today --kind new --category cs.LG
 node bin/cli.js inbox list --view all --q 2612.41482
+node bin/cli.js inbox recommend codebuddy 2612.47085 2612.44359 2612.47509
+node bin/cli.js inbox guide 2612.49111 codebuddy
+node bin/cli.js inbox jobs
+node bin/cli.js inbox result 2612.49111
+node bin/cli.js inbox zotero "ZIAN Ideas/论文待读" 2612.49111
 ```
 
 `--view` 还可选 `matched`、`backfill`、`unread`、`saved`。服务启动后可运行 `node bin/cli.js --help` 查看筛选和分页参数。
@@ -108,7 +117,7 @@ flowchart LR
 └──────────────┘
 ```
 
-> **探究引擎**：本系统**不直连任何大模型 API**（原先的 DeepSeek 直连实现已按要求删除）。
+> **探究引擎**使用 CodeBuddy，视频笔记与论文阅读可另选 DeepSeek API。
 > 探究由 **CodeBuddy CLI**（Workbuddy 客户端的 agent 运行时）驱动，
 > 一个想法固定对应一个会话 `zian-idea-<id>`，后续轮次用 `--resume` 续接同一会话。
 > 会话内容可在本系统的**「会话」页**完整回放（思考 → 工具调用 → 结果 → 结论）。
@@ -345,6 +354,7 @@ scripts/
 ## 测试
 
 ```bash
+node scripts/test-paper-library.js  # 论文标记、导读、推荐及 Quick Import 回执
 node scripts/test-desk.js      # 临时笔记库、刊物和编辑器交互、项目与热点回归
 node scripts/test-project-readme.js  # README、图片边界、Markdown 转义与命令行
 node scripts/smoke.js          # 60 项 HTTP/API/沙箱守卫测试（用临时库，不污染数据）

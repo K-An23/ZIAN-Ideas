@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data: blob:"
+    />
+    <title>ZIAN Ideas · 论文收件箱</title>
+    <link rel="stylesheet" href="/inbox.css" />
+  </head>
+  <body>
+    <main id="work">
+      <aside>
+        <div id="rail"></div>
+        <div id="art"><canvas aria-hidden="true"></canvas><button data-act="archive" id="sync"></button></div>
+      </aside>
+      <section id="list">
+        <div id="controls">正在载入本机论文…</div>
+        <div id="feed" tabindex="0" aria-label="论文列表"></div>
+      </section>
+      <article id="reader"></article>
+      <section id="other" hidden></section>
+    </main>
+    <button id="veil" data-act="closeSide" aria-label="收起侧栏"></button>
+    <dialog id="dialog"></dialog>
+    <div id="toast" role="status"></div>
+    <noscript>请使用支持 JavaScript 的浏览器打开此文件。</noscript>
+    <script src="/inbox.js"></script>
+  </body>
+</html>

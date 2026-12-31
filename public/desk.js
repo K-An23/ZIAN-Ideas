@@ -2017,6 +2017,8 @@ function renderNotesWorkspace(root) {
   const sync = button(props, tag.obsidianSynced ? '已直连 Obsidian · 设置' :
     tag.obsidianMissing ? '路径离线 · 同步设置' : '本地保存 · 绑定 Obsidian', () => openTagObsidianSyncModal(tag), 'sync-link');
   sync.title = tag.obsidianPath || tag.activeRoot;
+  const related = state.topics?.find(t => t.active && t.query && t.note === JSON.stringify([cur.tagId,cur.relPath]));
+  if (related) button(props, '相关论文', () => { location.hash = 'topics/inbox/' + related.id; }, 'sync-link');
 
   const title = node(hero, 'textarea', '', 'obs-inline-title');
   title.id = 'obs-inline-title';
@@ -3429,6 +3431,7 @@ function hotMenu(b,t) {
   openFloatingMenu(rect.right-210,rect.bottom+5,items);
 }
 function hotPick(scope, tab='全部') {
+  if(location.hash.startsWith('#topics/timeline/')) history.replaceState(null,'','#topics');
   Object.assign(hot,{scope,tab,query:'',selected:null,source:'全部',limit:30,drawer:false});
   renderHot(true);
 }
@@ -3553,6 +3556,7 @@ function renderHot(reset=false) {
   hotButton(tabs,'menu','选择追踪主题',()=>{hot.drawer=true;hot.selected=null;renderHot()}).id='hot-menu';
   if(current) {
     node(tabs,'small',current.checked?'上次检查 '+when(current.checked):'等待首次调研','cut').title=current.status||'';
+    if(current.query && current.active) hotButton(tabs,'paper','查看相关论文',()=>{location.hash='topics/inbox/'+current.id});
     hotButton(tabs,'tune','管理追踪',b=>hotMenu(b,current),'right','管理追踪');
   } else {
     for (const k of ['全部','热点日报','想法线索']) button(tabs,k,()=>{
@@ -3615,12 +3619,27 @@ function renderHot(reset=false) {
 function hotWorkspace(view) {
   const actions=el('hot-actions');
   actions.replaceChildren();
-  if(location.hash==='#topics/inbox'){
-    hotButton(actions,'wave','返回热点时间线',()=>{location.hash='topics'},'soft','热点时间线');
-    paperInbox(view);
+  const [,section,id]=location.hash.slice(1).split('/');
+  const paperMode=['brief','directions','inbox'].includes(section);
+  const sub=node(view,'div','','hot-switch');
+  sub.setAttribute('aria-label','热点视图');
+  for(const [key,title,icon] of [['timeline','热点时间线','wave'],['brief','每日速览','clock'],['directions','方向追踪','bolt'],['inbox','论文收件箱','paper']]){
+    const active=paperMode?section===key:key==='timeline';
+    const b=hotButton(sub,icon,title,()=>{location.hash=key==='timeline'?'topics':'topics/'+key},active?'current':'',title);
+    b.dataset.section=key;
+  }
+  if(paperMode){
+    const frame=node(view,'iframe');
+    frame.id='paper-inbox';
+    frame.title='论文阅读工作台';
+    frame.src='/papers.html#'+section+(/^[1-9]\d*$/.test(id)?'/'+id:'');
+    for(const [name,title,icon] of [['search','搜索全部论文','search'],['archive','同步与归档','inbox'],['settings','模型与导入','tune']]){
+      hotButton(actions,icon,title,()=>frame.contentWindow?.paperTools?.[name]());
+    }
     return;
   }
-  hotButton(actions,'paper','论文收件箱',()=>{location.hash='topics/inbox'},'soft','论文收件箱');
+  if(section==='timeline' && /^[1-9]\d*$/.test(id) && hot.scope!==Number(id))
+    Object.assign(hot,{scope:Number(id),query:'',tab:'全部',selected:null,source:'自动',drawer:false,limit:30});
   hotButton(actions,'tune','日报设置',()=>openTopicOrSettingsModal('settings',state.settings));
   hotButton(actions,'plus','新增热点',()=>openTopicOrSettingsModal('topics'),'primary','新增热点');
   const root=node(view,'div','');
@@ -4044,9 +4063,29 @@ async function refresh() {
   render();
 }
 
+window.paperDesk = {
+  hasNote(id) { return !!state.topics?.some(t=>t.id===id && t.note); },
+  select(section, topicId) {
+    if (page !== 'topics' || !el('paper-inbox') || !['brief','directions','inbox'].includes(section)) return;
+    const path='#topics/'+section+(section==='inbox' && topicId ? '/'+topicId : '');
+    if(location.hash!==path)history.replaceState(null,'',path);
+    for(const item of document.querySelectorAll('.hot-switch button')) item.classList.toggle('current',item.dataset.section===section);
+  },
+  note(id) {
+    const topic=state.topics.find(t=>t.id===id && t.note);
+    if(!topic)return;
+    const [tagId,relPath]=JSON.parse(topic.note);
+    notesUi.lastNoteRef={tagId,relPath};
+    location.hash='ideas';
+  }
+};
 async function route() {
   const [tab, id] = location.hash.slice(1).split('/');
   const nextTab = Object.hasOwn(pages, tab) ? tab : 'projects';
+  if(nextTab==='topics' && page==='topics' && el('paper-inbox')?.contentWindow?.paperTools && ['brief','directions','inbox'].includes(id)){
+    el('paper-inbox').contentWindow.paperTools.navigate(id,location.hash.split('/')[2]);
+    return;
+  }
   const nextReadme = /^#projects\/[1-9]\d*\/readme$/.test(location.hash) ? id : null;
   const returning = readmeId && nextTab === 'projects' && !nextReadme;
   if (page === 'ideas' && nextTab === page && notesUi.currentNote) return;
@@ -4111,6 +4150,10 @@ async function route() {
 
 document.addEventListener?.('click', () => closeFloatingMenu());
 document.addEventListener?.('keydown', e => {
+  if (page === 'topics' && !e.isComposing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    const tools=el('paper-inbox')?.contentWindow?.paperTools;
+    if (tools) { e.preventDefault(); tools.search(); }
+  }
   if (page !== 'ideas' || e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]')) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
