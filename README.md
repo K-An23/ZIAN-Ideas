@@ -1,4 +1,4 @@
-# ZIAN Ideas · 0.9.0
+# ZIAN Ideas · 0.9.1
 
 ![使用示例记录的项目手册](docs/images/projects.png)
 
@@ -6,6 +6,12 @@
 
 - 重新编译启动器：`powershell -NoProfile -ExecutionPolicy Bypass -File bin/build-exe.ps1`（使用系统自带 .NET Framework `csc.exe` 与 `bin/zian-ideas.ico`）。
 - 命令行自检（不弹窗）：`ZIAN-Ideas.exe --no-open`。
+
+## LLM 可解释性追踪
+
+在热点追踪的新增窗口选择「订阅 LLM 可解释性」，或执行 `node bin/cli.js xai sync`。每天检查 OpenAI RSS、Transformer Circuits、Anthropic Research 可解释性团队和 Alignment Blog（含 Fellows、Reports）。首次同步包含早期漏收的文章，摘要单列最近 30 天的篇数。打开日报的引用来源可按站点筛选。已有订阅可在「管理追踪」里立即调研、暂停或恢复。
+
+只读核对本机 Zotero 个人库的 XAI → LLM 及其子分类，不自动导入。若无法读取，暂缓发布并重试。自定义数据目录可设 `ZOTERO_IMPORT_DATA_DIR` 或 `ZOTERO_DATA_DIR`，指向含 `zotero.sqlite` 的目录。用 `node bin/cli.js reports 主题ID --all` 查看文章日期、标题和原文链接。
 
 ## 项目
 

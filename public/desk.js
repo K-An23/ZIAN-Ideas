@@ -3267,6 +3267,16 @@ function openTopicOrSettingsModal(type, item = {}) {
     field('query', '检索关键词（选填，建议使用项目名）');
     field('link', '官方 GitHub 仓库或 HTTPS RSS / Atom（选填）', 'url');
     node(box, 'small', '只填写公开信息。按日查询 GitHub、HN、DEV，官方源一并汇总。');
+    if (!state.topics?.some(t=>t.xai)) {
+      node(box,'small','可解释性专题跟踪 OpenAI、Transformer Circuits、Anthropic Research 和 Alignment Blog，在本机与 Zotero 的 XAI → LLM 去重。');
+      button(box,'订阅 LLM 可解释性',async()=>{
+        await action({action:'xai'});
+        const t=state.topics.find(t=>t.xai);
+        el('editor').close();
+        hotPick(t.id);
+        await action({action:'check',id:t.id});
+      });
+    }
   } else {
     field('clock', '本机每日汇总时间', 'time');
     field('mode', '汇总方式', 'select', item.ai ? ['CBC 中文摘要', '仅标题'] : ['仅标题', 'CBC 中文摘要']);
@@ -3418,7 +3428,7 @@ function hotMenu(b,t) {
     }});
   } else {
     if (t.link && /^https?:\/\//i.test(t.link)) items.push({label:'打开官方源 ↗',onClick:()=>window.open(t.link,'_blank','noopener')});
-    if (!t.busy) items.push({label:'配置官方源…',onClick:()=>{
+    if (!t.xai && !t.busy) items.push({label:'配置官方源…',onClick:()=>{
       const value=prompt('填写 GitHub 仓库或 HTTPS RSS / Atom 地址。留空取消官方源。',t.link||'');
       if (value!==null) return action({action:'source',id,link:value.trim()});
     }});
@@ -3450,6 +3460,7 @@ function hotSources(panel, entry) {
   const votes=new Map((state.feedback||[]).filter(x=>x.report===voteIds.get(x.url)).map(x=>[x.url,x.useful]));
   const picks=refs.filter(r=>r.recommended).length;
   function kind(r) {
+    if (t.xai) return r.source;
     if (r.official || report.kind==='官方动态') return '官方';
     if (r.section==='评价与评论'||r.source==='HN 讨论'&&!r.section) return '评论';
     if (r.source==='GitHub') return '项目';
@@ -3469,7 +3480,7 @@ function hotSources(panel, entry) {
     const item=node(list,'div','','source');
     item.id='hot-ref-'+(i+1);
     const meta=node(item,'div','','row');
-    hotIcon(meta,({项目:'code',评论:'chat',官方:'link',论文:'paper',文章:'book'})[type]);
+    hotIcon(meta,({项目:'code',评论:'chat',官方:'link',论文:'paper',文章:'book'})[type]||'book');
     let host=r.source;
     try { host=new URL(r.url).hostname; } catch {}
     node(meta,'span','['+(i+1)+'] '+type+' · '+(host||''),'cut');
@@ -3477,7 +3488,7 @@ function hotSources(panel, entry) {
     const anchor=link(item,'',r.url);
     node(anchor||item,'b',r.title||r.url);
     if (r.recommended) node(item,'p',r.reason?'匹配功能 · '+r.reason:'语义与实现线索匹配');
-    if (r.published) node(item,'small',when(r.published));
+    if (r.published) node(item,'small',t.xai ? new Date(r.published).toISOString().slice(0,10) : when(r.published));
     if (report.kind==='日报') {
       const vote=node(item,'div','','vote');
       for (const [value,label] of ['无关','相关'].entries()) {
@@ -3550,7 +3561,8 @@ function renderHot(reset=false) {
   node(intro,'h1',title,'cut').title=title;
   const count=list.filter(unread).length;
   const status=current?[!current.active?'已暂停':current.busy?'调研中':current.note?'想法线索':'每日调研',current.query||'待设置技术词'].join(' · '):list.length+' 条动态 · '+(count?count+' 条未读':'已全部读完');
-  node(intro,'div',status,'muted cut').title=status;
+  const detail=current?.xai && current.active && !current.busy ? current.status||'每日同步 · Zotero XAI → LLM 去重' : status;
+  node(intro,'div',detail,'muted cut').title=detail;
   const tabs=el('hot-tabs');
   tabs.replaceChildren();
   hotButton(tabs,'menu','选择追踪主题',()=>{hot.drawer=true;hot.selected=null;renderHot()}).id='hot-menu';

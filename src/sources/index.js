@@ -56,11 +56,11 @@ const decodeEntities = (s = '') =>
     .replace(/&([a-zA-Z][a-zA-Z0-9]{1,31});/g, (m, name) => NAMED_ENTITIES[name] ?? m)
     .replace(/&#x([0-9a-f]+);/gi, (_, h) => {
       const cp = Number.parseInt(h, 16);
-      return Number.isFinite(cp) && cp > 0 ? String.fromCodePoint(cp) : '';
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
     })
     .replace(/&#(\d+);/g, (_, d) => {
       const cp = Number(d);
-      return Number.isFinite(cp) && cp > 0 ? String.fromCodePoint(cp) : '';
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
     })
     .replace(/[\u00a0\u2000-\u200b\u2028\u2029\ufeff]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -383,6 +383,9 @@ async function searchHackerNews(query, limit) {
 
 function parseRss(xml, limit) {
   const out = [];
+  // Protect CDATA from the tag scanner, including literal </item> in article text.
+  xml = xml.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, text) =>
+    text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'));
   const chunks = xml.split(/<item[\s>]/i).slice(1);
   const entries = chunks.length ? chunks : xml.split(/<entry[\s>]/i).slice(1);
   for (const c of entries.slice(0, limit)) {
@@ -392,12 +395,14 @@ function parseRss(xml, limit) {
     };
     let link = pick('link');
     if (!link) {
-      const alt = c.match(/<link[^>]*href="([^"]+)"/i);
-      link = alt ? alt[1] : '';
+      const links = c.match(/<link\b[^>]*>/gi) || [];
+      const alt = links.find(tag => !/\brel\s*=/i.test(tag) || /\brel\s*=\s*["']alternate["']/i.test(tag));
+      link = decodeEntities(alt?.match(/\bhref\s*=\s*["']([^"']+)["']/i)?.[1]);
     }
     const title = pick('title');
     if (!title || !link) continue;
-    out.push({ title, url: link, snippet: pick('description').slice(0, 600), meta: { published: pick('pubDate') || pick('updated') } });
+    const snippet = decodeEntities(pick('description') || pick('summary')).slice(0, 600);
+    out.push({ title, url: link, snippet, meta: { published: pick('pubDate') || pick('published') || pick('updated') } });
   }
   return out;
 }

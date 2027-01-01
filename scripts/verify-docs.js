@@ -15,6 +15,7 @@ const bytes = (f) => (fs.existsSync(f) ? fs.statSync(f).size : -1);
 
 console.log('=== 各文件真实规模 ===');
 const FILES = [
+  'src/xai.js', 'src/xai-zotero.js', 'scripts/test-xai.js',
   'public/markdown.js', 'public/readme.css', 'scripts/test-project-readme.js',
   'src/phone-rss.js', 'src/inbox.js', 'public/inbox.js', 'public/inbox.css', 'scripts/test-inbox.js',
   'src/paper-library.js', 'src/paper-zotero.js', 'src/paper-guides.json', 'public/papers.html', 'scripts/test-paper-library.js',

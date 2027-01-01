@@ -13,6 +13,7 @@ const help=`ZIAN-Ideas | node bin/cli.js COMMAND
   video file TAG TITLE PATH [MODEL] [--provider codebuddy|deepseek] 提交本地视频
   topics                     热点与想法的来源进度
   reports [ID] [--all]       最近的日报及优先推荐，--all 包括其余来源
+  xai sync                   创建或同步可解释性订阅，本机比对 Zotero XAI → LLM
   research ID|ideas [--recheck]  触发并等待，ideas 串行调研全部启用的想法
   rate REPORT URL yes|no|clear   评价来源，合并的来源使用 reportId
   inbox jobs | guide ID [codebuddy|deepseek] [MODEL] | result ID
@@ -124,6 +125,11 @@ async function run(args) {
     return output(data);
   }
   if(cmd==='inbox')return output(await inbox(arg,rest));
+  if(cmd==='xai' && arg==='sync' && args.length===2) {
+    const t=(await desk({action:'xai'})).topics.find(t=>t.xai);
+    if(!t?.active)throw Error('请在热点追踪中恢复可解释性订阅');
+    return run(['research',String(t.id)]);
+  }
   if(args.length===1 && ['status','projects','topics'].includes(cmd)){
     const s=await desk();
     if(cmd==='topics')return output(s.topics.map(topic));

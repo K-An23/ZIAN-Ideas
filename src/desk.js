@@ -12,6 +12,7 @@ const network = require('./network');
 const projects = require('./projects');
 const notes = require('./notes');
 const recommend = require('./recommend');
+const xai = require('./xai');
 
 db.exec(`
  CREATE TABLE IF NOT EXISTS projects(
@@ -21,6 +22,7 @@ db.exec(`
  id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, query TEXT, link TEXT, active INTEGER DEFAULT 1,
  started INTEGER, checked INTEGER DEFAULT 0, daily INTEGER DEFAULT 0, status TEXT DEFAULT '', baseline INTEGER DEFAULT 0);
  CREATE TABLE IF NOT EXISTS note_topics(topic INTEGER PRIMARY KEY REFERENCES topics ON DELETE CASCADE, note TEXT UNIQUE, present INTEGER, custom TEXT);
+ CREATE TABLE IF NOT EXISTS xai_subscription(id INTEGER PRIMARY KEY CHECK(id=1), topic INTEGER UNIQUE REFERENCES topics(id) ON DELETE CASCADE);
  CREATE TABLE IF NOT EXISTS bulletins(
  id INTEGER PRIMARY KEY, topic INTEGER REFERENCES topics ON DELETE CASCADE, stamp INTEGER,
  kind TEXT, summary TEXT, refs TEXT);
@@ -372,11 +374,13 @@ function syncIdeas(tree, boundary) {
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
-const listTopics = () => db.prepare(`SELECT t.*,n.note,n.custom FROM topics t LEFT JOIN note_topics n ON n.topic=t.id
+const listTopics = () => db.prepare(`SELECT t.*,n.note,n.custom,x.id AS xai FROM topics t LEFT JOIN note_topics n ON n.topic=t.id
+  LEFT JOIN xai_subscription x ON x.topic=t.id
   WHERE n.present IS NULL OR n.present=1 ORDER BY t.id DESC`).all();
 const inbox = require('./inbox').createInbox(db,listTopics);
 
 function sourceNames(t) {
+  if (t.xai) return xai.names;
   return ['GitHub','HN 讨论','DEV 文章', ...(officialSource(t.link) ? ['官方'] : [])];
 }
 function due(t, p, now, boundary) {
@@ -460,9 +464,11 @@ async function publish(topic, kind, entries, baseline=false, waiting=[], rerank=
       urls.add(url);
     }
   }
-  let rows=clusterRows(existing.concat([...unique.values()]));
+  let rows=existing.concat([...unique.values()]);
+  rows=topic.xai ? rows.sort((a,b)=>b.published-a.published) : clusterRows(rows);
   let note='', summary='';
-  if (!baseline) {
+  if (topic.xai) summary=xai.digest(rows,stamp);
+  else if (!baseline) {
     let focus=rows;
     if (topic.note) {
       const plan=readProfile(topic);
@@ -514,7 +520,25 @@ function boundaryTime() {
   return boundary.getTime();
 }
 
+async function checkXai(topic,manual) {
+  const now=Date.now(), progress=watch.progress(topic.id), boundary=boundaryTime();
+  const selected=xai.names.filter(name=>manual||due(topic,progress[name],now,boundary));
+  if (!selected.length) return;
+  const history=db.prepare('SELECT refs FROM bulletins WHERE topic=?').all(topic.id).flatMap(b=>JSON.parse(b.refs));
+  const result=await xai.scan(config.dataDir,history,selected);
+  await publish(topic,'日报',result.fresh);
+  if (!db.prepare('SELECT 1 FROM topics WHERE id=? AND active=1').get(topic.id)) return;
+  for (const c of result.checks) {
+    watch.log(topic.id,c.name,c.ok,c.start,c.rows.length,c.detail);
+    watch.advance(topic,c.name,now,c.ok,c.detail);
+  }
+  const cursors=watch.progress(topic.id);
+  const daily=Math.min(...xai.names.map(n=>cursors[n]?.cursor||topic.started));
+  db.prepare('UPDATE topics SET daily=?,checked=?,status=? WHERE id=?').run(daily,Date.now(),result.status,topic.id);
+}
+
 async function check(topic, manual, replay=false) {
+  if (topic.xai) return checkXai(topic,manual);
   const notes = [];
   if (!topic.note && !topic.checked && !topic.status && topic.title.length > 14 && settings().ai && !topic.link && topic.query === topic.title.slice(0, 60)) {
     try {
@@ -703,6 +727,17 @@ const PROJECT_ACTIONS = new Set([
 ]);
 
 async function save(b) {
+  if (b.action === 'xai') {
+    if (db.prepare('SELECT 1 FROM xai_subscription').get()) return;
+    db.exec('BEGIN');
+    try {
+      const id=db.prepare('INSERT INTO topics(title,query,link,started) VALUES(?,?,?,?)')
+        .run('LLM 可解释性','interpretability','',Date.now()).lastInsertRowid;
+      db.prepare('INSERT INTO xai_subscription VALUES(1,?)').run(id);
+      db.exec('COMMIT');
+    } catch(e) { db.exec('ROLLBACK'); throw e; }
+    return;
+  }
   if (b.action === 'rate') return watch.rate(b);
   if (b.action === 'reconcile') return watch.reconcile(b.id || 0);
   if (PROJECT_ACTIONS.has(b.action)) return projects.save(b);
@@ -863,6 +898,7 @@ async function save(b) {
   if (topic.note && !['toggle','check'].includes(b.action)) throw Error('想法追踪随笔记维护，可暂停。');
   if (topic.note && !topic.query && b.action === 'check') throw Error('尚未匹配公开技术词');
   if (b.action === 'source') {
+    if (topic.xai) throw Error('可解释性订阅使用四个固定来源');
     if (db.prepare('SELECT 1 FROM trials WHERE topic=? AND ended=0').get(topic.id)) throw Error('观测期间不能更换对照源，可另建热点');
     if (busy.has(topic.id)) throw Error('正在检查，请稍后修改');
     if (b.link && (!validUrl(b.link) || !officialSource(b.link) || new URL(b.link).search || new URL(b.link).hash)) throw Error('请使用 GitHub 仓库或公开订阅地址');
