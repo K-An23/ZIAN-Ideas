@@ -9,7 +9,8 @@ const exec = promisify(execFile);
 const repo = 'K-An23/ZIAN-arXiv-Daily';
 const branch = 'phone-rss';
 const categories = ['cs.AI','cs.LG','cs.CL','cs.CV','cs.CR'];
-const cache = 'D:/ZIAN_Cache/ZIAN-arXiv-Daily/phone-rss';
+const os = require('node:os');
+const cache = process.env.ZIAN_RSS_CACHE || path.join(os.homedir(), '.cache', 'zian-ideas', 'phone-rss');
 const sha = /^[0-9a-f]{40}$/;
 const maxBytes = 8*1024*1024;
 
@@ -19,7 +20,7 @@ function check(ok,message) { if(!ok) throw new ArchiveError(message); }
 async function github(endpoint,raw=false) {
   const args=['api','--hostname','github.com','--method','GET','repos/'+repo+endpoint];
   if(raw) args.push('-H','Accept: application/vnd.github.raw+json');
-  for(const bin of [process.env.ZIAN_GH,'gh','D:/Codex/2026-11-24/bang/work/github-cli/bin/gh.exe'].filter(Boolean)){
+  for(const bin of [process.env.ZIAN_GH,'gh'].filter(Boolean)){
     try {
       const {stdout}=await exec(bin,args,{windowsHide:true,encoding:'buffer',timeout:60000,maxBuffer:32*1024*1024,
         env:{...process.env,GH_PROMPT_DISABLED:'1',GH_NO_UPDATE_NOTIFIER:'1',GH_DEBUG:''}});

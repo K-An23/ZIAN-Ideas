@@ -202,6 +202,45 @@ function openModal(title, subtitle = '') {
   return box;
 }
 
+function confirmDialog({ title = '确认操作', message = '', confirmText = '确认', cancelText = '取消', danger = false } = {}) {
+  const dialog = el('confirm-dialog');
+  if (!dialog || typeof dialog.showModal !== 'function' || document.querySelector('dialog[open]')) {
+    return Promise.resolve(confirm(message));
+  }
+  const titleEl = el('confirm-title');
+  const msgEl = el('confirm-message');
+  const okBtn = el('confirm-ok');
+  const cancelBtn = el('confirm-cancel');
+  if (titleEl) titleEl.textContent = title;
+  if (msgEl) msgEl.textContent = message;
+  if (okBtn) {
+    okBtn.textContent = confirmText;
+    okBtn.className = danger ? 'danger-solid' : 'primary';
+  }
+  if (cancelBtn) cancelBtn.textContent = cancelText;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      dialog.oncancel = null;
+      dialog.onclose = null;
+      dialog.onclick = null;
+      if (okBtn) okBtn.onclick = null;
+      if (cancelBtn) cancelBtn.onclick = null;
+      if (dialog.open) dialog.close();
+      resolve(result);
+    };
+    if (okBtn) okBtn.onclick = () => finish(true);
+    if (cancelBtn) cancelBtn.onclick = () => finish(false);
+    dialog.oncancel = (ev) => { ev.preventDefault(); finish(false); };
+    dialog.onclose = () => finish(false);
+    dialog.onclick = (ev) => { if (ev.target === dialog) finish(false); };
+    dialog.showModal();
+    cancelBtn?.focus();
+  });
+}
+
 /* ========================= 项目：待办与版本历史抽屉 ========================= */
 
 function plans(id) {
@@ -293,7 +332,7 @@ function openProjectModal(item = {}) {
   const pathRow = node(drop, 'div', '', 'import-path-row');
   const locInput = node(pathRow, 'input', '');
   locInput.name = 'location';
-  locInput.placeholder = '例如 E:\\personel_projects\\MyProject';
+  locInput.placeholder = '例如 D:\\Projects\\MyProject';
   locInput.value = item.location || '';
 
   const detectBanner = node(drop, 'div', '', 'detect-banner');
@@ -540,8 +579,13 @@ async function openGitSyncModal(project) {
 
   if (preview.privacyWarnings?.length) {
     const warn = node(box, 'div', '', 'warn-box');
-    node(warn, 'strong', '⚠️ 隐私与大文件预检提示（同步前请核对 .gitignore）：');
+    node(warn, 'strong', '⚠️ 敏感凭据与大文件预检（请先处理或核对 .gitignore）：');
     for (const w of preview.privacyWarnings) node(warn, 'div', '• ' + w);
+  }
+  if (preview.portabilityWarnings?.length) {
+    const tip = node(box, 'div', '', 'warn-box');
+    node(tip, 'strong', 'ℹ️ 可移植性提醒（不阻断同步，请改写成相对路径/环境变量，勿直接忽略源码）：');
+    for (const w of preview.portabilityWarnings) node(tip, 'div', '• ' + w);
   }
 
   let initCheck = null;
@@ -777,7 +821,9 @@ async function writeNote(cur) {
     noteStatus('正在保存…');
     if (notesUi.dirty) {
       const body = cur.body;
-      const { saved } = await action({ action: 'noteSave', tagId: cur.tagId, relPath: cur.relPath, body }, false);
+      const { saved } = await action({
+        action: 'noteSave', tagId: cur.tagId, relPath: cur.relPath, body, expectedUpdate: cur.updatedAt,
+      }, false);
       cur.updatedAt = saved.updatedAt;
       syncNoteMetaIntoTree(cur.tagId, cur.relPath, saved);
       notesUi.dirty = cur.body !== body;
@@ -910,35 +956,66 @@ function openNewNoteDialog(tags, tagId, folder, title) {
   if (!form) return;
   const titleInput = el('new-note-title');
   const tagsInput = el('new-note-tag');
-  const kind = el('new-note-kind');
   const source = el('new-note-link');
   const video = el('new-note-file');
+  const drop = el('new-note-drop');
+  const removeFile = el('new-note-remove-file');
   const notice = el('new-note-notice');
   const save = el('new-note-submit');
-  const provider = el('new-note-provider');
-  const model = el('new-note-model-id');
   form.reset();
   tagsInput.replaceChildren();
   for (const tag of tags) node(tagsInput, 'option', tag.name).value = tag.id;
   tagsInput.value = tags.some(tag => tag.id === tagId) ? tagId : tags[0].id;
   titleInput.value = title;
   notice.textContent = '';
+  let file = null;
+  const hasVideo = () => Boolean(file || source.value.trim());
   function update() {
-    source.required = kind.value === 'link';
-    video.required = kind.value === 'file';
-    el('new-note-link-field').hidden = !source.required;
-    el('new-note-file-field').hidden = !video.required;
-    el('new-note-model').hidden = kind.value === 'blank';
+    el('new-note-drop-text').textContent = file?.name || '拖放要摘录的视频，或点击选择文件';
+    removeFile.hidden = !file;
     el('new-note-folder').textContent = tagsInput.value === tagId ? folder : '';
-    save.textContent = kind.value === 'blank' ? '创建笔记' : '开始整理';
-    const deepSeek = provider.value === 'deepseek';
-    model.placeholder = deepSeek ? '留空使用 DeepSeek 默认模型' : '留空使用现有配置';
-    el('new-note-model-info').textContent = deepSeek
-      ? '字幕或转写文本会发送到 DeepSeek API。需要配置 DEEPSEEK_API_KEY。'
-      : '字幕或转写文本会通过 CodeBuddy 生成文章。';
+    save.textContent = hasVideo() ? '开始整理' : '创建笔记';
   }
-  tagsInput.onchange = kind.onchange = update;
-  provider.onchange = () => { model.value = ''; update(); };
+  function chooseFile(files) {
+    if (save.disabled || !files?.length) return;
+    if (files.length !== 1) { notice.textContent = '每篇笔记只能添加一个视频。'; return; }
+    const selected = files[0];
+    if (!/\.(mp4|mov|m4v|mkv|webm|avi)$/i.test(selected.name)) {
+      notice.textContent = '请选择 MP4、MOV、M4V、MKV、WebM 或 AVI 文件。';
+      return;
+    }
+    if (!selected.size || selected.size > 1024 ** 3) {
+      notice.textContent = '请选择非空且不超过 1 GB 的视频文件。';
+      return;
+    }
+    file = selected;
+    notice.textContent = '';
+    update();
+  }
+  tagsInput.onchange = update;
+  source.oninput = () => { notice.textContent = ''; update(); };
+  drop.onclick = () => { if (!save.disabled) video.click(); };
+  video.onchange = () => { chooseFile(video.files); video.value = ''; };
+  removeFile.onclick = () => {
+    if (save.disabled) return;
+    file = null;
+    notice.textContent = '';
+    update();
+    drop.focus();
+  };
+  drop.ondragover = event => {
+    event.preventDefault();
+    if (!save.disabled) drop.classList.add('is-drop-target');
+  };
+  drop.ondragleave = event => {
+    if (!event.relatedTarget || !drop.contains(event.relatedTarget)) drop.classList.remove('is-drop-target');
+  };
+  drop.ondrop = event => {
+    event.preventDefault();
+    drop.classList.remove('is-drop-target');
+    chooseFile(event.dataTransfer?.files);
+  };
+  drop.classList.remove('is-drop-target');
   update();
   dialog.oncancel = event => { if (save.disabled) event.preventDefault(); };
   el('new-note-cancel').onclick = () => { if (!save.disabled) dialog.close(); };
@@ -951,14 +1028,19 @@ function openNewNoteDialog(tags, tagId, folder, title) {
     save.disabled = true;
     notice.textContent = '';
     try {
-      if (kind.value === 'blank') {
+      const link = source.value.trim();
+      if (file && link) throw Error('请保留视频文件或 B 站链接中的一项。');
+      if (!file && !link) {
         await saveNewNote(target.tagId, target.folder, target.title);
       } else {
-        target.model = model.value.trim();
-        target.provider = provider.value;
-        if (kind.value === 'file') {
-          const file = video.files[0];
-          if (file.size > 1024 ** 3) throw Error('视频文件超过 1 GB。');
+        if (file) {
+          const [settings, tools] = await Promise.all([api('/api/video-settings'), api('/api/video-tools')]);
+          if (settings.transcriptionProvider === 'deepseek') {
+            if (!settings.hasDeepSeekKey) throw Error('请在「想法 → 模型设置」填写 DeepSeek API 密钥。');
+            if (!tools.canExtractAudio) throw Error('请在「想法 → 模型设置」安装音轨工具。');
+          } else if (!tools.canTranscribe) {
+            throw Error('请在「想法 → 模型设置」下载本地转写模型。');
+          }
           notice.textContent = '正在上传到本机工作台…';
           const params = new URLSearchParams({ ...target, file: file.name });
           const response = await fetch('/api/video-notes?' + params, {
@@ -967,7 +1049,7 @@ function openNewNoteDialog(tags, tagId, folder, title) {
           const data = await response.json();
           if (!response.ok) throw Error(data.error);
         } else {
-          const url = new URL(source.value.trim());
+          const url = new URL(link);
           const part = url.searchParams.get('p');
           url.search = /^\d+$/.test(part || '') ? '?p=' + part : '';
           url.hash = '';
@@ -984,11 +1066,111 @@ function openNewNoteDialog(tags, tagId, folder, title) {
   titleInput.focus();
 }
 
+async function openVideoModelSettings() {
+  if (document.querySelector('dialog[open]')) return;
+  const dialog = el('video-settings-dialog');
+  const form = dialog?.querySelector('form');
+  if (!form) return;
+  const settings = await api('/api/video-settings');
+  if (page !== 'ideas' || document.querySelector('dialog[open]')) return;
+  const provider = el('video-settings-provider');
+  const transcription = el('video-settings-transcription');
+  const install = el('video-settings-install');
+  const toolsStatus = el('video-settings-tools-status');
+  const codebuddy = el('video-settings-codebuddy');
+  const deepseek = el('video-settings-deepseek');
+  const key = el('video-settings-key');
+  const keyField = el('video-settings-key-field');
+  const secret = el('video-settings-secret');
+  const notice = el('video-settings-notice');
+  const save = el('video-settings-save');
+  provider.value = settings.provider;
+  transcription.value = settings.transcriptionProvider;
+  codebuddy.value = settings.codebuddyModel;
+  deepseek.value = settings.deepseekModel;
+  deepseek.placeholder = '留空使用 ' + settings.defaultDeepSeekModel;
+  secret.value = '';
+  secret.placeholder = settings.hasDeepSeekKey ? '留空保留已配置密钥' : '粘贴 DeepSeek API 密钥';
+  notice.textContent = '';
+  let checking = false;
+  let startingInstall = false;
+  async function refreshTools() {
+    if (!dialog.open || checking || startingInstall) return;
+    checking = true;
+    try {
+      const tools = await api('/api/video-tools');
+      const cloud = transcription.value === 'deepseek';
+      const ready = cloud ? tools.canDownload && tools.canExtractAudio : tools.ready;
+      install.disabled = Boolean(ready || tools.state === 'installing');
+      install.title = '安装位置：' + tools.directory;
+      toolsStatus.textContent = tools.state === 'installing' ? tools.detail
+        : ready ? (cloud ? '音轨工具已就绪' : '本地转写模型已就绪')
+        : tools.state === 'failed' ? tools.detail
+        : cloud ? '缺少音轨工具' : '缺少 ' + tools.missing.join('、');
+    } catch {
+      install.disabled = false;
+      toolsStatus.textContent = '组件状态暂不可用';
+    } finally { checking = false; }
+  }
+  install.onclick = async () => {
+    startingInstall = true;
+    install.disabled = true;
+    try {
+      const profile = transcription.value === 'deepseek' ? 'media' : 'local';
+      const task = await api('/api/video-tools', 'POST', { action: 'install', profile });
+      toolsStatus.textContent = task.detail;
+    } catch (err) {
+      toolsStatus.textContent = err.message;
+      install.disabled = false;
+    } finally { startingInstall = false; }
+  };
+  function update() {
+    const useDeepSeek = provider.value === 'deepseek';
+    const cloud = transcription.value === 'deepseek';
+    el('video-settings-codebuddy-field').hidden = useDeepSeek;
+    el('video-settings-deepseek-field').hidden = !useDeepSeek;
+    keyField.hidden = !useDeepSeek && !cloud;
+    key.textContent = settings.hasDeepSeekKey
+      ? '密钥已配置，供 DeepSeek 转写和成文共用。'
+      : '转写或成文选择 DeepSeek 时使用同一个密钥，保存后生效。';
+    install.textContent = cloud ? '安装音轨工具' : '下载本地转写模型';
+    el('video-settings-transcription-info').textContent = cloud
+      ? '将音轨分段发送给 DeepSeek API，按识别音频时长计费。'
+      : '可下载 SenseVoiceSmall 和所需组件，转写在本机完成。';
+    refreshTools();
+  }
+  provider.onchange = transcription.onchange = update;
+  update();
+  el('video-settings-cancel').onclick = () => { if (!save.disabled) dialog.close(); };
+  dialog.oncancel = event => { if (save.disabled) event.preventDefault(); };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    save.disabled = true;
+    notice.textContent = '';
+    try {
+      await api('/api/video-settings', 'POST', {
+        provider: provider.value, codebuddyModel: codebuddy.value, deepseekModel: deepseek.value,
+        transcriptionProvider: transcription.value,
+        ...(!keyField.hidden && secret.value.trim() ? { deepSeekApiKey: secret.value.trim() } : {}),
+      });
+      dialog.close();
+      showBanner('视频模型设置已保存');
+    } catch (err) { notice.textContent = err.message; }
+    finally { save.disabled = false; }
+  };
+  dialog.showModal();
+  const toolsTimer = setInterval(refreshTools, 2000);
+  dialog.onclose = () => { clearInterval(toolsTimer); secret.value = ''; };
+  refreshTools();
+  provider.focus();
+}
+
 let videoJobsLoading = false;
 let videoJobStates = new Map();
 async function loadVideoJobs() {
+  if (page !== 'ideas' || videoJobsLoading) return;
   const slot = el('video-note-jobs');
-  if (!slot || videoJobsLoading) return;
   videoJobsLoading = true;
   try {
     const { jobs } = await api('/api/video-notes');
@@ -1015,7 +1197,7 @@ async function loadVideoJobs() {
       node(row, 'small', job.detail);
     }
   } catch (err) {
-    if (slot.isConnected) {
+    if (slot?.isConnected) {
       delete slot.dataset.jobs;
       slot.textContent = '视频整理状态暂不可用';
     }
@@ -1033,10 +1215,88 @@ async function moveNoteToTarget(note, toTagId, toFolder = '') {
 
 async function deleteEntry(tagId, entry) {
   await flushNoteSave();
-  if (!confirm(`确定将「${entry.title || entry.name}」移入当前目录的 .trash 回收站吗？`)) return;
+  const ok = await confirmDialog({
+    title: '移入回收站',
+    message: `将「${entry.title || entry.name}」移入回收站？之后可以从「想法 → 回收站」恢复。`,
+    confirmText: '移入回收站',
+    cancelText: '取消',
+    danger: true,
+  });
+  if (!ok) return;
   await action({ action: 'noteDelete', tagId, relPath: entry.relPath }, false);
   resetReader();
   render();
+  showBanner(`「${entry.title || entry.name}」已移入回收站`);
+}
+
+async function openNotesTrash() {
+  const box = drawer('回收站', '想法');
+  const status = node(box, 'p', '正在读取回收站…', 'sub');
+  status.setAttribute('role', 'status');
+  const confirmation = node(box, 'div', '', 'note-trash-confirm');
+  const area = node(box, 'div', '', 'note-trash-list');
+  let items = [];
+  let pending = null;
+  let busy = false;
+
+  async function applyChange(payload, message) {
+    if (busy) return;
+    busy = true;
+    drawTrash();
+    try {
+      const result = await action(payload, false);
+      items = result.trash;
+      pending = null;
+      status.textContent = typeof message === 'function' ? message(result) : message;
+      if (result.noteTree) render();
+    } catch (err) {
+      status.textContent = err.message;
+      pending = null;
+      try { items = (await action({ action: 'noteTrashList' }, false)).trash; } catch {}
+    } finally {
+      busy = false;
+      drawTrash();
+    }
+  }
+
+  function drawTrash() {
+    area.replaceChildren();
+    confirmation.replaceChildren();
+    confirmation.hidden = !pending;
+    if (pending) {
+      const names = pending.slice(0, 3).map(item => `「${item.name}」`).join('、');
+      const more = pending.length > 3 ? `等 ${pending.length} 项` : '';
+      node(confirmation, 'strong', pending.length === items.length && items.length > 1 ? '确认清空回收站' : '确认彻底删除');
+      node(confirmation, 'p', `${names}${more}将从回收站彻底删除，无法恢复。`);
+      const buttons = node(confirmation, 'div', '', 'line');
+      button(buttons, '取消', () => { pending = null; drawTrash(); }, 'soft').disabled = busy;
+      button(buttons, '彻底删除', () => applyChange({
+        action: 'noteTrashPurge', ids: pending.map(item => item.id), confirmed: true,
+      }, result => `已彻底删除 ${result.removed} 项`), 'danger-btn').disabled = busy;
+    }
+    if (!items.length) return;
+    const bar = node(area, 'div', '', 'line note-trash-bar');
+    node(bar, 'small', `共 ${items.length} 项`);
+    button(bar, '清空回收站', () => { pending = [...items]; drawTrash(); }, 'danger-btn').disabled = busy;
+    for (const item of items) {
+      const row = node(area, 'div', '', 'note-trash-row');
+      const summary = node(row, 'div', '', 'note-trash-summary');
+      node(summary, 'strong', item.name);
+      const type = item.kind === 'folder' ? '文件夹' : item.kind === 'note' ? '笔记' : '文件';
+      node(summary, 'small', [type, item.tagName, item.originalFolder, item.deletedAt ? when(item.deletedAt) : ''].filter(Boolean).join(' · '));
+      const controls = node(row, 'div', '', 'line');
+      button(controls, '恢复', () => applyChange({ action: 'noteTrashRestore', id: item.id },
+        result => `「${result.restored.name}」已恢复到「${result.restored.tagName}」`), 'soft').disabled = busy;
+      button(controls, '彻底删除', () => { pending = [item]; drawTrash(); }, 'ghost').disabled = busy;
+    }
+  }
+
+  try {
+    items = (await action({ action: 'noteTrashList' }, false)).trash;
+    if (el('detail') !== box || !el('drawer')?.open || !status.isConnected) return;
+    status.textContent = items.length ? '可以恢复项目，或彻底删除不再需要的内容。' : '回收站是空的。';
+    drawTrash();
+  } catch (err) { status.textContent = err.message; }
 }
 
 /* ---- 弹窗：新建 / 编辑标签与专属颜色 ---- */
@@ -1657,7 +1917,7 @@ function folderMenu(anchor, tag, folder) {
         const newName = prompt('重命名文件夹', folder.name)?.trim();
         if (newName && newName !== folder.name) await action({ action: 'noteRename', tagId: tag.id, relPath: rel, newName });
       } },
-      { label: '移入 .trash 回收站', danger: true, onClick: () => deleteEntry(tag.id, folder) },
+      { label: '移入回收站', danger: true, onClick: () => deleteEntry(tag.id, folder) },
     ] : []),
   ]);
 }
@@ -1716,8 +1976,9 @@ function renderShelf(ws, tags) {
     render();
   }, notesUi.batchMode ? 'primary' : 'soft');
   batchToggle.title = '批量移动或删除笔记';
+  button(head, '模型设置', openVideoModelSettings, 'soft').title = '视频转写与成文模型设置';
+  button(head, '回收站', openNotesTrash, 'soft');
   button(head, '＋ 新建笔记', () => createNewNote(), 'primary').title = '新建笔记 (Ctrl+N)';
-  node(shell, 'div').id = 'video-note-jobs';
   queueMicrotask(loadVideoJobs);
 
   const filters = node(shell, 'div', '', 'obs-gallery-filters');
@@ -1796,14 +2057,21 @@ function renderShelf(ws, tags) {
     }, 'soft').disabled = !selectedNotes.length || tags.length < 2;
     button(bar, '批量删除', async () => {
       if (!selectedNotes.length) return;
-      if (!confirm(`确定将选中的 ${selectedNotes.length} 篇笔记移入各自的 .trash 回收站吗？`)) return;
+      const ok = await confirmDialog({
+        title: '批量移入回收站',
+        message: `将选中的 ${selectedNotes.length} 篇笔记移入回收站？之后可以从「想法 → 回收站」恢复。`,
+        confirmText: `移入回收站 (${selectedNotes.length})`,
+        cancelText: '取消',
+        danger: true,
+      });
+      if (!ok) return;
       for (const n of selectedNotes) {
         await action({ action: 'noteDelete', tagId: n.tagId, relPath: n.relPath }, false);
       }
       const nCount = selectedNotes.length;
       notesUi.batchSelected.clear();
       notesUi.batchMode = false;
-      showBanner(`已将 ${nCount} 篇笔记移入 .trash 回收站`, 'ok');
+      showBanner(`已将 ${nCount} 篇笔记移入回收站`, 'ok');
       render();
     }, 'danger-btn').disabled = !selectedNotes.length;
     button(bar, '退出管理', () => {
@@ -1820,7 +2088,7 @@ function renderShelf(ws, tags) {
         onClick: () => moveNoteToTarget(n, t.id),
       }))) },
       '---',
-      { label: '移入 .trash 回收站', danger: true, onClick: () => deleteEntry(n.tagId, n) },
+      { label: '移入回收站', danger: true, onClick: () => deleteEntry(n.tagId, n) },
     ]);
   }
   function drawCards() {
@@ -2367,7 +2635,7 @@ function renderNotesWorkspace(root) {
       { label: '标签根目录', onClick: () => moveNoteToTarget(cur, tag.id) },
       ...folderPaths(tag).map(f => ({ label: f.relPath, onClick: () => moveNoteToTarget(cur, tag.id, f.relPath) })),
     ]) },
-    '---', { label: '移入 .trash 回收站', danger: true, onClick: () => deleteEntry(cur.tagId, cur) },
+    '---', { label: '移入回收站', danger: true, onClick: () => deleteEntry(cur.tagId, cur) },
   ]), 'obs-icon-btn note-more');
   more.setAttribute('aria-label', '更多笔记操作');
   function closePrefs() {
@@ -3702,11 +3970,52 @@ function sameHot(a,b) {
 
 /* ========================= 主界面渲染 ========================= */
 
+async function phonePanel() {
+  const box = drawer('手机访问', '项目与想法');
+  const panel = node(box, 'section', '');
+  async function update(command) {
+    try {
+      const info = await api('/api/mobile', command ? 'POST' : 'GET', command);
+      panel.replaceChildren();
+      if (!info.running) {
+        node(panel, 'p', '手机和电脑连到同一可信网络。HTTP 明文传输，配对后可查看项目、阅读和编辑笔记。');
+        if (!info.networks.length) {
+          node(panel, 'p', '未找到可用网络，请先连接 Wi-Fi。');
+        } else {
+          const select = node(panel, 'select', '');
+          select.setAttribute('aria-label', '电脑网络地址');
+          for (const net of info.networks) node(select, 'option', net.name + ' · ' + net.address).value = net.address;
+          const label = node(panel, 'label', '', 'line');
+          const video = node(label, 'input', '');
+          video.type = 'checkbox';
+          node(label, 'span', '允许手机提交 B 站视频笔记，使用电脑的模型和额度');
+          button(panel, '开启手机访问', () => update({ action: 'start', host: select.value, video: video.checked }), 'primary');
+        }
+      } else {
+        node(panel, 'p', '用手机浏览器打开');
+        node(panel, 'strong', info.origin);
+        if (info.code) {
+          node(panel, 'h2', '配对码 ' + info.code);
+          node(panel, 'p', '一次有效，截止 ' + new Date(info.expires).toLocaleTimeString() + '。');
+        } else {
+          node(panel, 'p', info.paired ? '已配对。关闭访问会断开手机连接。' : '配对码已失效，请关闭后重新开启。');
+        }
+        button(panel, '关闭手机访问', () => update({ action: 'stop' }), 'primary');
+      }
+      button(panel, '刷新状态', () => update(), 'soft');
+    } catch (err) {
+      node(panel, 'p', err.message);
+    }
+  }
+  await update();
+}
+
 function renderHeroActions() {
   const box = el('hero-actions');
   if (!box) return;
   box.replaceChildren();
   if (page === 'projects') {
+    button(box, '手机访问', phonePanel, 'soft');
     button(box, '核对远端版本', async (btn) => {
       const orig = btn.textContent;
       btn.textContent = '正在查询 GitHub 版本…';
@@ -4226,6 +4535,23 @@ window.addEventListener?.('focus', async () => {
   } catch (err) { if (idle()) noteError(err); }
 });
 
+if (el('github-sync')) el('github-sync').onclick = async () => {
+  const box = drawer('GitHub 同步', '电脑与手机');
+  node(box, 'p', '私有仓库 K-An23/ZIAN-Ideas-Sync。同步项目、待办、README 与全部可见标签笔记正文，包含绑定目录。云端保留提交历史。');
+  const status = node(box, 'p', '正在读取同步状态…');
+  try {
+    const info = await api('/api/github-sync');
+    status.textContent = info.last.at ? '上次同步 ' + new Date(info.last.at).toLocaleString('zh-CN') : '尚未同步';
+  } catch (err) { status.textContent = err.message; }
+  button(box, '立即同步', async () => {
+    status.textContent = '正在同步…';
+    try {
+      const data = await api('/api/github-sync', 'POST', { action: 'sync' });
+      status.textContent = '同步完成，收到手机笔记 ' + data.applied + ' 篇、待办 ' + data.plans + ' 项。';
+      await refresh();
+    } catch (err) { status.textContent = err.message; }
+  }, 'primary');
+};
 el('date').textContent = new Date().toLocaleDateString('zh-CN', { dateStyle: 'full' });
 el('cancel').onclick = () => el('editor').close();
 if (el('modal-x')) el('modal-x').onclick = () => el('editor').close();

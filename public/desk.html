@@ -77,8 +77,9 @@ header {
   }
   header .brand-mark { grid-column: 1; justify-self: start; }
   header #tabs { grid-column: 2; justify-self: center; }
-  header #date, header #hot-actions { grid-column: 3; justify-self: end; }
+  header #header-actions { grid-column: 3; justify-self: end; }
 }
+#header-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .brand-mark {
   display: flex;
   align-items: center;
@@ -188,7 +189,7 @@ nav button.active {
 }
 .hero h1 { font-size: 18.5px; font-weight: 700; letter-spacing: -0.25px; margin: 0; white-space: nowrap; }
 .hero p { margin: 0; color: var(--ink-2); font-size: 13.2px; }
-.hero-meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; flex-shrink: 0; }
+.hero-meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; flex-shrink: 0; max-width: 100%; }
 .hero-meta button { padding: 6px 13px; font-size: 13px; border-radius: 999px; }
 
 .tools {
@@ -1184,6 +1185,13 @@ dialog::backdrop { background: rgba(18, 36, 30, 0.42); backdrop-filter: blur(3px
   margin-bottom: 16px;
 }
 .modal-head h2 { font-size: 20px; }
+dialog.confirm-dialog { width: min(420px, 92vw); border-radius: 22px; }
+.confirm-dialog .modal-shell { padding: 22px 24px 20px; }
+.confirm-dialog h2 { margin: 0 0 8px; font-size: 18px; color: var(--ink); }
+.confirm-dialog p { margin: 0; font-size: 14px; line-height: 1.65; color: var(--ink-2); overflow-wrap: anywhere; }
+.confirm-dialog footer { justify-content: flex-end; gap: 10px; margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); }
+.confirm-dialog button.danger-solid { color: #fff; background: var(--danger); border-color: transparent; }
+.confirm-dialog button.danger-solid:hover:not(:disabled) { background: #9c382a; }
 .import-dropzone {
   background: linear-gradient(135deg, #f2f8f5 0%, #faf6ea 100%);
   border: 1.5px dashed rgba(31, 92, 72, 0.35);
@@ -1276,6 +1284,20 @@ s { overflow-wrap: anywhere; color: var(--ink-3); }
 #video-note-jobs summary { cursor: pointer; }
 .video-job { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding-top: 8px; overflow-wrap: anywhere; }
 .video-job button { text-align: left; }
+.note-trash-bar { justify-content: space-between; padding: 8px 0; }
+.note-trash-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--border); }
+.note-trash-summary { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.note-trash-summary strong, .note-trash-summary small { display: block; }
+.note-trash-summary small, .note-trash-bar small { color: var(--ink-2); }
+.note-trash-confirm { background: var(--danger-soft); border-radius: 10px; padding: 12px; margin-bottom: 10px; overflow-wrap: anywhere; }
+.note-trash-confirm p { margin: 6px 0 10px; }
+.note-video-field { margin: 14px 0 0; padding: 0; border: 0; min-width: 0; }
+.note-video-field legend { font-weight: 650; padding: 0; }
+.note-video-field legend small { margin-left: 6px; font-weight: 400; }
+.note-video-drop { width: 100%; min-height: 82px; display: grid; place-content: center; gap: 4px; margin-top: 8px; border: 1px dashed var(--ink-3); background: var(--surface-solid); text-align: center; overflow-wrap: anywhere; }
+.note-video-drop:hover, .note-video-drop.is-drop-target { background: var(--surface-soft); border-color: currentColor; }
+.note-video-drop strong { font-size: 22px; line-height: 1; }
+.note-video-drop span { min-width: 0; }
 @media (max-width: 780px) {
   main { padding: 0 14px 60px; }
   .hero { flex-direction: column; align-items: flex-start; padding: 18px; }
@@ -1456,8 +1478,8 @@ body:has(#view.hot-mode) main {padding-bottom:12px}
   <header>
     <div class="brand-mark"><span class="brand-dot">🌱</span><span>ZIAN Ideas</span><span class="ver-pill" id="app-version">v0.9.1</span></div>
     <nav id="tabs"></nav>
-    <small id="date"></small>
-    <div id="hot-actions" hidden></div>
+    <div id="header-actions"><button id="github-sync" class="soft" type="button">GitHub 同步</button>
+    <small id="date"></small><div id="hot-actions" hidden></div></div>
   </header>
   <section class="desk-head-shell" id="desk-chrome">
     <div class="hero" id="hero-box">
@@ -1503,37 +1525,83 @@ body:has(#view.hot-mode) main {padding-bottom:12px}
     <label class="field-block">标题<input id="new-note-title" required maxlength="160"></label>
     <label class="field-block">标签<select id="new-note-tag" required></select></label>
     <small id="new-note-folder"></small>
-    <label class="field-block">内容来源
-      <select id="new-note-kind">
-        <option value="blank">空白笔记</option>
-        <option value="link">视频链接</option>
-        <option value="file">本地视频</option>
-      </select>
-    </label>
-    <label class="field-block" id="new-note-link-field" hidden>B 站公开视频链接
-      <input id="new-note-link" type="url" placeholder="https://www.bilibili.com/video/BV…">
-    </label>
-    <label class="field-block" id="new-note-file-field" hidden>视频文件（最大 1 GB）
-      <input id="new-note-file" type="file" accept=".mp4,.mov,.m4v,.mkv,.webm,.avi">
-    </label>
-    <div id="new-note-model" hidden>
-      <label class="field-block">成文通道
-        <select id="new-note-provider">
-          <option value="codebuddy">CodeBuddy</option>
-          <option value="deepseek">DeepSeek API</option>
-        </select>
+    <fieldset class="note-video-field">
+      <legend>视频摘录 <small>可选 · 自动整理成笔记</small></legend>
+      <button type="button" class="note-video-drop" id="new-note-drop" aria-describedby="new-note-video-limit">
+        <strong aria-hidden="true">＋</strong>
+        <span id="new-note-drop-text">拖放要摘录的视频，或点击选择文件</span>
+      </button>
+      <input id="new-note-file" type="file" aria-label="选择要摘录的视频文件" accept=".mp4,.mov,.m4v,.mkv,.webm,.avi" hidden>
+      <div class="line" id="new-note-video-limit">
+        <small>单个文件，最大 1 GB</small>
+        <button type="button" class="ghost" id="new-note-remove-file" hidden>移除文件</button>
+      </div>
+      <label class="field-block">或填写 B 站公开视频链接
+        <input id="new-note-link" type="url" placeholder="https://www.bilibili.com/video/BV…">
       </label>
-      <label class="field-block">模型 ID
-        <input id="new-note-model-id" maxlength="120" placeholder="留空使用现有配置">
-      </label>
-      <small id="new-note-model-info"></small>
-    </div>
+    </fieldset>
     <p class="danger" id="new-note-notice" role="status"></p>
     <footer style="justify-content:flex-end">
       <button type="button" id="new-note-cancel">取消</button>
       <button class="primary" id="new-note-submit">创建笔记</button>
     </footer>
   </form>
+</dialog>
+<dialog id="video-settings-dialog" aria-labelledby="video-settings-caption">
+  <form class="modal-shell">
+    <h2 id="video-settings-caption">视频模型设置</h2>
+    <fieldset class="note-video-field">
+      <legend>语音转文字</legend>
+      <small>优先使用 B 站可用字幕。只有本地视频或没有字幕时才转写音轨。</small>
+      <label class="field-block">转写方式
+        <select id="video-settings-transcription">
+          <option value="local">SenseVoiceSmall · 本地转写</option>
+          <option value="deepseek">DeepSeek · 语音转文字 API</option>
+        </select>
+      </label>
+      <small id="video-settings-transcription-info"></small>
+      <div class="line" style="margin-top:8px;flex-wrap:wrap">
+        <button type="button" class="soft" id="video-settings-install">下载本地转写模型</button>
+        <small id="video-settings-tools-status" role="status"></small>
+      </div>
+    </fieldset>
+    <fieldset class="note-video-field">
+      <legend>文章整理</legend>
+      <label class="field-block">成文通道
+        <select id="video-settings-provider">
+          <option value="codebuddy">CodeBuddy</option>
+          <option value="deepseek">DeepSeek API</option>
+        </select>
+      </label>
+      <label class="field-block" id="video-settings-codebuddy-field">CodeBuddy 模型 ID
+        <input id="video-settings-codebuddy" maxlength="120" placeholder="留空沿用 CodeBuddy 配置">
+      </label>
+      <label class="field-block" id="video-settings-deepseek-field" hidden>DeepSeek 模型 ID
+        <input id="video-settings-deepseek" maxlength="120">
+      </label>
+    </fieldset>
+    <div id="video-settings-key-field" hidden>
+      <label class="field-block">DeepSeek API 密钥
+        <input id="video-settings-secret" type="password" autocomplete="new-password" maxlength="183">
+      </label>
+      <small id="video-settings-key"></small>
+    </div>
+    <p class="danger" id="video-settings-notice" role="status"></p>
+    <footer style="justify-content:flex-end">
+      <button type="button" id="video-settings-cancel">取消</button>
+      <button class="primary" id="video-settings-save">保存设置</button>
+    </footer>
+  </form>
+</dialog>
+<dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+  <div class="modal-shell">
+    <h2 id="confirm-title">确认操作</h2>
+    <p id="confirm-message"></p>
+    <footer>
+      <button type="button" id="confirm-cancel">取消</button>
+      <button type="button" id="confirm-ok" class="primary">确认</button>
+    </footer>
+  </div>
 </dialog>
 <dialog id="drawer">
   <div class="line" style="justify-content:space-between;margin-bottom:10px">

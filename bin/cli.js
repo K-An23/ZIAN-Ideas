@@ -6,9 +6,15 @@ const help=`ZIAN-Ideas | node bin/cli.js COMMAND
   status                     服务版本、调度与调研状态
   doctor                     诊断服务可达性、端口与本机数据库只读状态
   projects                   项目清单
+  mobile status | start [IP] | stop   手机入口、一次性配对码及关闭
   project readme ID          读取登记项目的 README 正文、文件信息与截断状态
+  trash list | restore ID    查看回收站或恢复一项
+  trash purge ID ... --confirm  彻底删除选定项目
   video status               查询视频整理进度与已保存笔记
   video tags                 查询可用的笔记标签 ID
+  video tools [install [media]]  查询组件，或仅安装音轨工具
+  video asr [local|deepseek]     查询或保存语音转写方式
+  video model [codebuddy|deepseek [MODEL]]  查询或保存视频成文默认模型
   video link TAG TITLE URL [MODEL] [--provider codebuddy|deepseek]  提交 B 站公开视频
   video file TAG TITLE PATH [MODEL] [--provider codebuddy|deepseek] 提交本地视频
   topics                     热点与想法的来源进度
@@ -83,18 +89,49 @@ async function run(args) {
   const [cmd,arg,...rest]=args;
   if(!cmd||cmd==='--help'||cmd==='help')return console.log(help);
   const output=data=>console.log(JSON.stringify(data));
+  if (cmd === 'mobile') {
+    if (!['status', 'start', 'stop'].includes(arg) || rest.length > (arg === 'start' ? 1 : 0)) invalid();
+    return output(await request('/api/mobile', arg === 'status' ? undefined : { action: arg, host: rest[0] }));
+  }
+  if (cmd === 'trash') {
+    if (arg === 'list' && !rest.length) return output(await request('/api/desk', { action: 'noteTrashList' }));
+    const ids = arg === 'purge' && rest.at(-1) === '--confirm' ? rest.slice(0, -1) : rest;
+    if (!ids.length || ids.some(value => !/^[a-f0-9]{64}$/.test(value))) invalid();
+    if (arg === 'restore' && ids.length === 1) return output(await request('/api/desk', { action: 'noteTrashRestore', id: ids[0] }));
+    if (arg === 'purge' && rest.at(-1) === '--confirm') {
+      return output(await request('/api/desk', { action: 'noteTrashPurge', ids, confirmed: true }));
+    }
+    invalid();
+  }
   if (cmd === 'video') {
+    if (arg === 'asr') {
+      if (!rest.length) return output(await request('/api/video-settings'));
+      if (rest.length !== 1 || !['local', 'deepseek'].includes(rest[0])) invalid();
+      return output(await request('/api/video-settings', { transcriptionProvider: rest[0] }));
+    }
+    if (arg === 'model') {
+      if (!rest.length) return output(await request('/api/video-settings'));
+      const [provider, model] = rest;
+      if (rest.length > 2 || !['codebuddy', 'deepseek'].includes(provider)) invalid();
+      return output(await request('/api/video-settings', { provider, [provider + 'Model']: model }));
+    }
+    if (arg === 'tools' && !rest.length) return output(await request('/api/video-tools'));
+    if (arg === 'tools' && rest[0] === 'install' &&
+      (rest.length === 1 || rest.length === 2 && rest[1] === 'media')) {
+      return output(await request('/api/video-tools', { action: 'install', profile: rest[1] || 'local' }));
+    }
     if (arg === 'status' && !rest.length) return output(await request('/api/video-notes'));
     if (arg === 'tags' && !rest.length) return output((await desk()).noteTree.tags.map(({ id, name }) => ({ id, name })));
-    const provider = rest.at(-2) === '--provider' ? rest.splice(-2)[1] : 'codebuddy';
-    if (!['link', 'file'].includes(arg) || !['codebuddy', 'deepseek'].includes(provider) || rest.length < 3 || rest.length > 4) invalid();
+    const provider = rest.at(-2) === '--provider' ? rest.splice(-2)[1] : undefined;
+    if (!['link', 'file'].includes(arg) || (provider !== undefined && !['codebuddy', 'deepseek'].includes(provider)) || rest.length < 3 || rest.length > 4) invalid();
     const [tagId, title, source, model = ''] = rest;
     if (arg === 'link') return output(await request('/api/video-notes', { tagId, title, link: source, model, provider }));
     if (!/^\d{1,5}$/.test(port)) invalid();
     const fs = require('node:fs');
     const info = fs.statSync(source);
     if (!info.isFile() || !info.size || info.size > 1024 ** 3) throw Error('请选择 1 GB 以内的实际视频文件。');
-    const params = new URLSearchParams({ tagId, title, file: require('node:path').basename(source), model, provider });
+    const params = new URLSearchParams({ tagId, title, file: require('node:path').basename(source), model });
+    if (provider) params.set('provider', provider);
     const response = await fetch('http://127.0.0.1:' + port + '/api/video-notes?' + params, {
       method: 'POST', redirect: 'error', duplex: 'half', body: fs.createReadStream(source),
       headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(info.size) },

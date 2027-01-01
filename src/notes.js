@@ -18,6 +18,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const store = require('./store');
 const { config } = require('./config');
 
@@ -365,10 +366,13 @@ function readNote({ tagId, relPath }) {
   };
 }
 
-function saveNote({ tagId, relPath, body }) {
+function saveNote({ tagId, relPath, body, expectedUpdate }) {
   const { tag, rootDir } = requireTag(tagId);
   const { full, rel } = safeResolve(rootDir, relPath);
   if (!fs.existsSync(full)) throw Error('目标笔记文件不存在，无法保存');
+  if (Number.isFinite(expectedUpdate) && Math.round(fs.statSync(full).mtimeMs) !== expectedUpdate) {
+    throw Error('笔记已在其他位置更新。请先复制当前草稿，再重新打开笔记合并。');
+  }
   const prevRaw = fs.readFileSync(full, 'utf8');
   const nextRaw = composeNoteMarkdown(body, tag.name, prevRaw);
   fs.writeFileSync(full, nextRaw, 'utf8');
@@ -383,6 +387,39 @@ function saveNote({ tagId, relPath, body }) {
     snippet: meta.snippet,
     wikilinks: meta.wikilinks,
   };
+}
+
+// Keep the original until the complete renamed or retagged file is on disk.
+function saveMobileNote(current, { title = current.title, toTagId = current.tagId, body }) {
+  if (title === current.title && toTagId === current.tagId) {
+    saveNote({ ...current, body, expectedUpdate: current.updatedAt });
+    return readNote(current);
+  }
+  const { rootDir, tag } = requireTag(toTagId);
+  if (tag.obsidianPath && !isValidFolder(tag.obsidianPath)) throw Error('标签目录暂时不可用');
+  const folder = tag.id === current.tagId ? current.folder : '';
+  const stem = sanitizeSegment(title, '');
+  if (!stem || stem !== title) throw Error('请检查标题长度或特殊字符');
+  const relative = folder ? folder + '/' + stem + '.md' : stem + '.md';
+  const { full } = safeResolve(rootDir, relative);
+  if (fs.existsSync(full)) throw Object.assign(Error('目标目录已有同名笔记'), { code: 'EEXIST' });
+  const raw = fs.readFileSync(current.filepath, 'utf8');
+  if (splitFrontmatter(raw).body !== current.body) throw Error('原笔记已更新，请重新打开');
+  const text = composeNoteMarkdown(body, tag.name, raw);
+  if (Buffer.byteLength(text) > MAX_MD_BYTES) throw Error('笔记过长');
+  fs.writeFileSync(full, text, { flag: 'wx' });
+  try {
+    if (fs.readFileSync(current.filepath, 'utf8') !== raw) throw Error('原笔记已更新，请重新打开');
+    const trash = path.join(requireTag(current.tagId).rootDir, '.trash');
+    fs.mkdirSync(trash, { recursive: true });
+    const backup = path.join(trash, Date.now() + '-' + path.basename(current.filepath));
+    if (fs.existsSync(backup)) throw Error('回收站文件重名，请重试');
+    fs.renameSync(current.filepath, backup);
+  } catch (err) {
+    if (fs.existsSync(current.filepath) && fs.readFileSync(full, 'utf8') === text) fs.unlinkSync(full);
+    throw err;
+  }
+  return readNote({ tagId: tag.id, relPath: relative });
 }
 
 function createNote({ tagId, folder = '', title = '未命名笔记', body = '' }) {
@@ -479,27 +516,156 @@ function moveNote({ fromTagId, relPath, toTagId, toFolder = '' }) {
   };
 }
 
-/** 安全删除：效仿 Obsidian 移入当前根目录下的 `.trash/` 回收站，避免误删不可恢复 */
+const trashSetting = 'notes.trash.v1';
+
+function ordinaryPath(file) {
+  const st = fs.lstatSync(file);
+  if (st.isSymbolicLink() || fs.realpathSync(file) !== file) throw Error('此位置包含链接，无法安全操作。');
+  return st;
+}
+
+function trashIdentity(file, st) {
+  const parent = fs.lstatSync(path.dirname(file));
+  return createHash('sha256').update(JSON.stringify([
+    path.basename(file), parent.dev, parent.ino, st.dev, st.ino, st.ctimeMs, st.mtimeMs, st.size,
+  ])).digest('hex');
+}
+
+function availableTrashPath(dir, name, isFolder, suffix) {
+  const ext = isFolder ? '' : path.extname(name);
+  const stem = ext ? name.slice(0, -ext.length) : name;
+  let dest = path.join(dir, name);
+  let index = 2;
+  while (fs.lstatSync(dest, { throwIfNoEntry: false })) dest = path.join(dir, `${stem} (${suffix} ${index++})${ext}`);
+  return dest;
+}
+
+/** 移入当前标签使用的文件系统回收站，记录恢复所需的原位置。 */
 function deleteEntry({ tagId, relPath }) {
-  const { rootDir } = requireTag(tagId);
-  const { full } = safeResolve(rootDir, relPath);
+  const root = fs.realpathSync(requireTag(tagId).rootDir);
+  const { full, rel } = safeResolve(root, relPath);
   if (!fs.existsSync(full)) throw Error('目标不存在或已被移除');
-  const trashDir = path.join(rootDir, '.trash');
-  fs.mkdirSync(trashDir, { recursive: true });
-  const base = path.basename(full);
-  let trashDest = path.join(trashDir, base);
-  if (fs.existsSync(trashDest)) {
-    const ext = path.extname(base);
-    const stem = base.slice(0, base.length - ext.length);
-    trashDest = path.join(trashDir, `${stem}-${Date.now()}${ext}`);
-  }
+  const st = ordinaryPath(full);
+  const trashDir = path.join(root, '.trash');
+  let trashDest;
   try {
+    fs.mkdirSync(trashDir, { recursive: true });
+    ordinaryPath(trashDir);
+    trashDest = availableTrashPath(trashDir, path.basename(full), st.isDirectory(), '回收站');
     fs.renameSync(full, trashDest);
   } catch {
-    fs.cpSync(full, trashDest, { recursive: true });
-    fs.rmSync(full, { recursive: true, force: true });
+    throw Error('无法移入回收站。请确认笔记和回收站所在位置可写。');
   }
+  const records = store.getSetting(trashSetting, {});
+  records[trashIdentity(trashDest, fs.lstatSync(trashDest))] = { tagId, relPath: rel, deletedAt: Date.now() };
+  store.setSetting(trashSetting, records);
   return { trashedTo: trashDest, noteTree: tree() };
+}
+
+function trashEntries() {
+  const entries = [];
+  const tags = loadTags();
+  const records = store.getSetting(trashSetting, {});
+  const byTag = new Map(tags.map(tag => [tag.id, tag]));
+  const roots = new Map();
+  for (const tag of tags) {
+    for (const dir of [activeDirForTag(tag), localDirForTag(tag)]) {
+      const root = fs.realpathSync(dir);
+      if (!roots.has(root)) roots.set(root, tag);
+    }
+  }
+  for (const [root, fallback] of roots) {
+    const dir = path.join(root, '.trash');
+    if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() || fs.realpathSync(dir) !== dir) continue;
+    for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (item.name.startsWith('.') || (!item.isFile() && !item.isDirectory())) continue;
+      const file = path.join(dir, item.name);
+      const st = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink()) continue;
+      const id = trashIdentity(file, st);
+      const record = records[id];
+      const tag = byTag.get(record?.tagId) || fallback;
+      const relPath = record?.relPath || item.name;
+      entries.push({ id, tagId: tag.id, tagName: tag.name, file,
+        name: path.posix.basename(relPath).replace(/\.md$/i, ''),
+        originalFolder: record ? path.posix.dirname(relPath).replace(/^\.$/, '') : '',
+        kind: st.isDirectory() ? 'folder' : /\.md$/i.test(file) ? 'note' : 'file',
+        deletedAt: record?.deletedAt || null, relPath });
+    }
+  }
+  return entries.sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0) || a.name.localeCompare(b.name, 'zh-CN'));
+}
+
+function publicTrash() {
+  return trashEntries().map(({ file, relPath, ...entry }) => entry);
+}
+
+function restoreTrash({ id }) {
+  const item = trashEntries().find(entry => entry.id === id);
+  if (!item) throw Error('该项目已不在回收站，请刷新列表。');
+  const src = ordinaryPath(item.file);
+  const { rootDir } = requireTag(item.tagId);
+  const root = fs.realpathSync(rootDir);
+  const target = safeResolve(root, item.relPath);
+  const parent = path.dirname(target.full);
+  let ancestor = parent;
+  while (!fs.lstatSync(ancestor, { throwIfNoEntry: false })) ancestor = path.dirname(ancestor);
+  ordinaryPath(ancestor);
+  fs.mkdirSync(parent, { recursive: true });
+  const dest = availableTrashPath(parent, path.basename(target.full), src.isDirectory(), '恢复');
+  try {
+    try { fs.renameSync(item.file, dest); }
+    catch (err) {
+      if (err.code !== 'EXDEV') throw err;
+      verifyTrashTree(item.file);
+      const temporary = fs.mkdtempSync(path.join(parent, '.restore-'));
+      try {
+        const copy = path.join(temporary, 'entry');
+        fs.cpSync(item.file, copy, { recursive: src.isDirectory(), errorOnExist: true, force: false });
+        fs.renameSync(copy, dest);
+      } finally {
+        fs.rmSync(temporary, { recursive: true, force: true });
+      }
+      try { fs.rmSync(item.file, { recursive: src.isDirectory() }); }
+      catch { throw Error('已恢复到标签中，但无法移除回收站中的副本。'); }
+    }
+  } catch (err) {
+    if (!err.code) throw err;
+    throw Error('无法恢复。请确认原位置可写，且项目未被其他程序占用。');
+  }
+  const records = store.getSetting(trashSetting, {});
+  delete records[id];
+  store.setSetting(trashSetting, records);
+  return { restored: { name: path.basename(dest), tagName: item.tagName }, noteTree: tree(), trash: publicTrash() };
+}
+
+function verifyTrashTree(file) {
+  const st = ordinaryPath(file);
+  if (st.isDirectory()) for (const name of fs.readdirSync(file)) verifyTrashTree(path.join(file, name));
+}
+
+function purgeTrash({ ids, confirmed }) {
+  if (confirmed !== true || !Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string')) {
+    throw Error('请选择需要彻底删除的项目并确认。');
+  }
+  const byId = new Map(trashEntries().map(entry => [entry.id, entry]));
+  const items = [...new Set(ids)].map(id => byId.get(id));
+  if (items.some(item => !item)) throw Error('回收站内容已变化，请刷新后重新选择。');
+  for (const item of items) verifyTrashTree(item.file);
+  const records = store.getSetting(trashSetting, {});
+  let removed = 0;
+  try {
+    for (const item of items) {
+      fs.rmSync(item.file, { recursive: item.kind === 'folder' });
+      delete records[item.id];
+      removed++;
+    }
+  } catch {
+    throw Error(`已彻底删除 ${removed} 项，仍有项目无法删除。请关闭占用这些文件的程序后再试。`);
+  } finally {
+    if (removed) store.setSetting(trashSetting, records);
+  }
+  return { removed, trash: publicTrash() };
 }
 
 /** 递归将 srcDir 下的全部 .md 与子目录按「取并集」规则考入 dstDir（不覆盖已有异文笔记，不删目标目录原有其他笔记） */
@@ -556,7 +722,7 @@ function unionCopyMdTree(srcDir, dstDir, tagName) {
 }
 
 /** 新增或修改标签（名称、颜色） */
-function saveTag({ id = '', name, color = 'green' }) {
+function saveTag({ id = '', name, color = 'green' }, mobileId) {
   ensureMigrated();
   const tags = loadTags();
   const cleanName = sanitizeSegment(name, '');
@@ -581,7 +747,7 @@ function saveTag({ id = '', name, color = 'green' }) {
   }
 
   const created = {
-    id: `tag-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    id: mobileId || `tag-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     name: cleanName,
     color: validColor,
     obsidianPath: '',
@@ -590,6 +756,15 @@ function saveTag({ id = '', name, color = 'green' }) {
   tags.push(created);
   saveTags(tags);
   return { tag: created, noteTree: tree() };
+}
+
+function addMobileTag({ id, name, color }) {
+  if (typeof id !== 'string' || !/^phone-[a-f0-9]{32}$/.test(id) ||
+      typeof name !== 'string' || !name || name.length > 40 || name !== sanitizeSegment(name, '') ||
+      /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) throw Error('标签名称无效');
+  const existing = loadTags().find(t => t.id === id);
+  if (existing) return existing;
+  return saveTag({ name, color }, id).tag;
 }
 
 function deleteTag({ id }) {
@@ -678,12 +853,17 @@ module.exports = {
   tree,
   readNote,
   saveNote,
+  saveMobileNote,
   createNote,
   createFolder,
   renameEntry,
   moveNote,
   deleteEntry,
+  publicTrash,
+  restoreTrash,
+  purgeTrash,
   saveTag,
+  addMobileTag,
   deleteTag,
   bindTagObsidian,
   splitFrontmatter,

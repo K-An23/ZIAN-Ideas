@@ -1,7 +1,11 @@
 ' ?????? - ??????????????
 ' ????? "ZIAN Ideas Server" ???????
 ' ?? 0 = ?????False = ?????????
-Dim sh
+Dim sh, fso, scriptDir, cmdPath
+Set fso = CreateObject("Scripting.FileSystemObject")
+scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
+cmdPath = fso.BuildPath(scriptDir, "start.cmd")
 Set sh = CreateObject("WScript.Shell")
-sh.Run "cmd /c ""E:\personel_projects\ZIAN-Ideas\bin\start.cmd""", 0, False
+sh.Run "cmd /c """ & cmdPath & """", 0, False
 Set sh = Nothing
+Set fso = Nothing

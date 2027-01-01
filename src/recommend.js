@@ -3,12 +3,13 @@
 // Only curated public search phrases may be used for retrieval. Personal context is
 // consumed locally by the scorer. No network or model download on this path.
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { createHash } = require('node:crypto');
 
-const modelDir = process.env.ZIAN_E5_DIR || 'D:/models/ZIAN-Ideas/e5-small';
-const python = process.env.ZIAN_E5_PYTHON || 'E:/syn_anaconda/envs/agent/python.exe';
+const modelDir = process.env.ZIAN_E5_DIR || path.join(os.homedir(), '.cache', 'zian-ideas', 'e5-small');
+const python = process.env.ZIAN_E5_PYTHON || 'python';
 const assets = [
   ['model_quantized.onnx','f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193'],
   ['tokenizer.json','0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39'],

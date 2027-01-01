@@ -750,6 +750,9 @@ async function save(b) {
   if (b.action === 'noteRename') return notes.renameEntry(b);
   if (b.action === 'noteMove') return notes.moveNote(b);
   if (b.action === 'noteDelete') return notes.deleteEntry(b);
+  if (b.action === 'noteTrashList') return { trash: notes.publicTrash() };
+  if (b.action === 'noteTrashRestore') return notes.restoreTrash(b);
+  if (b.action === 'noteTrashPurge') return notes.purgeTrash(b);
   if (b.action === 'noteTagSave') return notes.saveTag(b);
   if (b.action === 'noteTagDelete') return notes.deleteTag(b);
   if (b.action === 'noteTagBind') return notes.bindTagObsidian(b);

@@ -160,7 +160,7 @@ const SESSION_FINAL_TEXT = '结论：写入时治理的核心不需要复杂模�
 const evidenceRound = {
   attemptId: 12, ideaId: 1, seq: 2,
   sessionId: 'zian-idea-1',
-  transcript: 'C:\\Users\\hp\\.codebuddy\\projects\\d-ZIAN-Ideas-data\\zian-idea-1.jsonl',
+  transcript: 'C:\\Users\\demo\\.codebuddy\\projects\\demo-data\\zian-idea-1.jsonl',
   sessionExists: true,
   attribution: 'time-window',
   window: { from: '2026-10-04T07:19:57.000Z', to: '2026-10-04T07:22:03.000Z' },
@@ -203,7 +203,7 @@ const sessions = {
   ideaId: 1,
   ideaTitle: idea.title,
   ideaStatus: 'exploring',
-  file: 'C:\\Users\\hp\\.codebuddy\\projects\\d-ZIAN-Ideas-data\\zian-idea-1.jsonl',
+  file: 'C:\\Users\\demo\\.codebuddy\\projects\\demo-data\\zian-idea-1.jsonl',
   cwd: 'D:\\ZIAN-Ideas\\data',
   models: ['hy4-preview'],
   tools: ['Bash', 'Write'],
@@ -229,7 +229,7 @@ const sessions = {
 };
 
 const sessionListing = {
-  dir: 'C:\\Users\\hp\\.codebuddy\\projects\\d-ZIAN-Ideas-data',
+  dir: 'C:\\Users\\demo\\.codebuddy\\projects\\demo-data',
   sessions: [
     { sessionId: 'zian-idea-1', ideaId: 1, bytes: 312527, mtime: '2026-10-06T08:30:46.000Z', ideaTitle: idea.title, ideaStatus: 'exploring' },
     { sessionId: 'zian-idea-2', ideaId: 2, bytes: 40000, mtime: '2026-10-06T07:00:00.000Z', ideaTitle: '检索质量评测最小方案', ideaStatus: 'open' },
@@ -295,7 +295,7 @@ module.exports = {
   '/api/engine': {
     engine: 'codebuddy', engineLabel: 'CodeBuddy CLI', engineReady: true,
     engineDetail: 'CodeBuddy CLI v2.158.0 已就绪', sessionSupport: true,
-    cliPath: 'C:\\Users\\hp\\.local\\codebuddy-cli\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy',
+    cliPath: 'C:\\Users\\demo\\.local\\codebuddy-cli\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy',
     cliExists: true,
     models: [
       { id: '', name: '（跟随 CodeBuddy 默认）' },

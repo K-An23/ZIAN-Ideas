@@ -1,5 +1,11 @@
 # ZIAN Ideas · 0.9.1
 
+![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Android%20APK-176448?style=flat-square)
+![Android](https://img.shields.io/badge/Android-v0.15.3-2d7d5e?style=flat-square)
+![Sync](https://img.shields.io/badge/Sync-GitHub%20Private%20Repo-3d6b8e?style=flat-square)
+![Runtime](https://img.shields.io/badge/Node.js-22.5%2B%20%C2%B7%20Zero%20Deps-5f7d4e?style=flat-square)
+![License](https://img.shields.io/badge/License-MIT-6c757d?style=flat-square)
+
 ![使用示例记录的项目手册](docs/images/projects.png)
 
 本机优先的项目维护工作台、类 Obsidian 灵感笔记和独立的公开热点订阅。Windows 下双击根目录 **`ZIAN-Ideas.exe`**（带定制图标，后台静默启动后端并自动打开浏览器，已运行则直接复用现有服务），或运行 `bin/start.cmd` 后打开 [工作台](http://127.0.0.1:8787/)。依赖 Node.js 22.5 以上版本，无需安装任何 npm 依赖。
@@ -12,6 +18,46 @@
 在热点追踪的新增窗口选择「订阅 LLM 可解释性」，或执行 `node bin/cli.js xai sync`。每天检查 OpenAI RSS、Transformer Circuits、Anthropic Research 可解释性团队和 Alignment Blog（含 Fellows、Reports）。首次同步包含早期漏收的文章，摘要单列最近 30 天的篇数。打开日报的引用来源可按站点筛选。已有订阅可在「管理追踪」里立即调研、暂停或恢复。
 
 只读核对本机 Zotero 个人库的 XAI → LLM 及其子分类，不自动导入。若无法读取，暂缓发布并重试。自定义数据目录可设 `ZOTERO_IMPORT_DATA_DIR` 或 `ZOTERO_DATA_DIR`，指向含 `zotero.sqlite` 的目录。用 `node bin/cli.js reports 主题ID --all` 查看文章日期、标题和原文链接。
+
+## 手机访问（Android APK）
+
+Android 8.0 及以上可安装 **`ZIAN-Ideas-0.15.3.apk`**（默认输出到 `D:/ZIAN-Ideas-Android/`），使用新版 Android 系统 WebView，默认**锁定竖屏**。升级时直接覆盖安装，保留原有离线数据。打开后直接进入想法列表，底部切换想法和项目，右下角写笔记；右上角云朵打开 **GitHub 同步**，旁边的调节按钮管理触感反馈和局域网连接。按住面板标题往下滑可收起。
+
+- **番茄小说式沉浸阅读**：下滑正文自动收起顶栏与底栏，轻触正文随时呼出。顶栏仅保留简洁的「返回」；底栏集中放置 **目录 / 摘录 / 排版（Aa）/ 编辑**。点「Aa」预览 14–22 px 字号、字体、暖纸/清爽/夜读和文字颜色。
+- **阅读态直接摘录与批注**：在想法阅读页长按选中同一段文字，底部自动弹出 **高亮 / 下划线 / 写批注**，保存后写入正文并可随同步传回电脑；点底栏「摘录」可一键跳回原文位置。目录按钮支持跳转章节、反向链接，文末按筛选顺序翻篇。
+- **离线整理与项目浏览**：想法列表支持排序、筛选子目录、新建标签，离线编辑意外中断后回列表点「继续上次编辑」。项目可按待办和 GitHub 状态筛选，展开「待办事项」即可添加或勾选；离线模式下，已关联 GitHub 仓库的项目 README 相对图片自动从 `raw.githubusercontent.com` 加载，纯本地图片不可用时显示文字占位。仓库发布、Obsidian 目录绑定和本地视频处理仍在电脑上操作，手机不含热点。
+
+Android 源码位于 `android/`。使用 JDK 17、Android SDK 36 和 Build Tools 36.0.0，在仓库根目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File android/build.ps1`。默认输出到 `D:/ZIAN-Ideas-Android`。更新安装时沿用原签名，保留该目录的 `ideas.p12` 和当前 Windows 用户加密的 `signing-password.dpapi`。
+
+手机独立视频笔记可在「想法 → 排序与管理 → 视频笔记」填写 B 站链接、标题和 DeepSeek API 密钥。手机联网获取可用字幕并生成文章，保存到手机后可通过同步回传电脑。字幕不可用时手机尝试读取音频，分段调用 DeepSeek 转写。获取受限时可粘贴文字稿。密钥仅在当前页面使用。生成期间请保持应用打开。
+
+### GitHub 私有仓库同步（当前默认）
+
+电脑与手机默认通过独立的私有仓库 **`K-An23/ZIAN-Ideas-Sync`**（与热点 RSS 仓库分开）进行双向手动同步：
+
+1. **电脑端**：顶栏点击 **「GitHub 同步」**（自动读取本机已登录的 `gh` CLI 登录态，无需另填密码），首次执行同步后会在私有仓库写入 `desktop-v1.json`。也可用 `node src/github-sync.js status|sync`。
+2. **手机端**：在 GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens** 生成一个最小权限令牌（`Only select repositories` 仅选 `K-An23/ZIAN-Ideas-Sync`，权限仅开 `Contents: Read and write`）。打开手机 App 右上角云朵图标粘贴令牌，勾选 **「在手机加密保存令牌」**（经 Android Keystore AES/GCM 加密），点「立即同步」即可。
+3. **安全与限制**：两端均强校验仓库为私有，单文件上限 20 MiB；认证请求常规上限为每小时 5,000 次，适合个人手动低频同步（两端错时修改、冲突时电脑保留手机副本）。
+
+### 坚果云离线工作台（备用，代码保留）
+
+1. 在坚果云的「账户信息 → 安全选项 → 第三方应用管理」生成应用密码。电脑和手机使用同一账号，可以分别创建密码。[坚果云官方设置说明](https://help.jianguoyun.com/?p=2064)
+2. 双击项目根目录的 `坚果云同步.cmd`，确认上传范围后输入账号和应用密码。首次同步会在坚果云创建 `ZIAN-Ideas` 目录。可选择让 Windows 加密保存密码。换密码时在确认同步范围时按住 Shift 点击确定。
+3. 手机点右上角云朵，输入账号和应用密码，点「立即同步」。手机仅在本次打开期间使用密码。
+4. 手机可离线阅读项目、待办、README 文字和笔记，编辑后点「保存」写入手机。联网后再点「立即同步」。电脑下次运行同步入口时接收修改并更新云端，手机再次同步即可看到接收结果。两端可错时上线。若同一篇笔记两边都有修改，电脑会保留手机冲突副本。
+
+升级后先在电脑运行一次新版 `坚果云同步.cmd`，再在手机点「立即同步」，即可启用待办编辑、新建标签、改标题和换标签。手动同步适合一台电脑和一部手机。云端以明文 JSON 保存项目简介、版本记录、GitHub 链接、Git 状态、全部待办（含已完成）、README 文本和全部可见标签的笔记正文，包括绑定的 Obsidian 目录。图片和附件不随快照上传。每份同步文件上限 32 MiB。清除 App 数据或卸载会移除手机本地草稿，先确认电脑已接收。
+
+CLI 使用 `node src/nutstore.js status` 查看最近一次成功同步。设置进程环境变量 `ZIAN_NUTSTORE_ACCOUNT` 和 `ZIAN_NUTSTORE_PASSWORD` 后执行 `node src/nutstore.js init` 确认首次上传，后续执行 `node src/nutstore.js sync`。
+
+### 局域网直连
+
+1. 电脑运行 v0.8.0，手机和电脑连接同一可信 Wi-Fi。在电脑上打开「项目 → 手机访问」，选中 WLAN 地址，点击「开启手机访问」。
+2. 在 App 右上角「偏好与连接 → 局域网直连」或手机浏览器输入面板显示的完整 HTTP 地址（端口 8788），输入 8 位配对码。配对码五分钟内有效，只能用一次。局域网直连使用明文 HTTP。
+3. 直连时，保存笔记和修改待办直接写入电脑。需要电脑在线。启动手机访问时可勾选「允许手机提交 B 站视频笔记」，手机在「想法 → 排序与管理 → 视频笔记」提交公开链接，使用电脑选定的成文模型和额度。默认关闭。
+4. 在电脑面板点击「关闭手机访问」即可断开连接。换手机、配对码失效或浏览器丢失会话时，关闭再开启即可重新配对。电脑服务重启后默认关闭手机访问。
+
+命令行使用 `node bin/cli.js mobile status` 查看入口和配对状态，`node bin/cli.js mobile start` 开启（可追加本机局域网 IPv4 地址），`node bin/cli.js mobile stop` 关闭。
 
 ## 项目
 
@@ -32,19 +78,22 @@
 
 ## 想法
 
-「新建笔记」先填写标题和标签。打开了标签筛选时会自动带入该标签。选择「空白笔记」创建后进入编辑器，也可以选择「视频链接」或「本地视频」，让后台生成可编辑的 Markdown 文章。
+「新建笔记」先填写标题和标签，当前筛选的标签会自动带入。视频是可选项，可以拖放或点击选择文件，也可以填写一个 B 站公开视频链接。两项留空时直接创建空白笔记。添加视频后提交，后台会整理成可编辑的 Markdown。
 
 视频链接支持 B 站公开视频完整链接。本地文件支持 MP4、MOV、M4V、MKV、WebM 和 AVI，最大 1 GB。后台优先使用可取得的字幕，否则用 FFmpeg 和本机 SenseVoice 转写。成文可选 CodeBuddy 或 DeepSeek API，提交后在「视频整理记录」查看进度、错误及生成的笔记。
 
-CodeBuddy 使用本机 CLI 的登录状态，模型留空时沿用已配置的模型或 CodeBuddy 默认模型。DeepSeek 使用服务进程环境变量 `DEEPSEEK_API_KEY`，默认模型为 `deepseek-flash`，可用 `ZIAN_DEEPSEEK_MODEL` 或单次任务的模型 ID 覆盖。设置环境变量后需重新启动服务。所选通道会收到字幕或转写文本。
+链接视频笔记的正文以可点击的标题开头，点击标题打开原视频。访谈、圆桌和问答按实录排版，每次换人标注说话人，保留提问、回应、数字和例子。首次出现的关键术语可加简短括注。仅能确认身份类别时使用「主持人」「嘉宾」「观众」等标签，归属不确定时标记待核。
 
-视频转写依赖 FFmpeg、带 yt-dlp 与 FunASR 的 Python 环境，以及本地 SenseVoice 和 FSMN-VAD 模型。Windows 默认使用本机 agent Python 和 D 盘模型目录，可用 `ZIAN_VIDEO_PYTHON`、`ZIAN_FFMPEG`、`ZIAN_ASR_MODELS` 覆盖路径。CUDA 可用且空闲显存至少 3 GiB 时使用 GPU，否则使用 CPU。可用 `ZIAN_ASR_DEVICE` 指定设备。
+在「想法 → 模型设置」分别配置语音转文字和文章整理。B 站有可用字幕时直接使用字幕。需要转写时，默认使用本地 SenseVoiceSmall，可在设置里下载模型和依赖，也可以选 DeepSeek 语音转文字 API，它会接收切分后的音轨。文章整理可用本机登录的 CodeBuddy 或 DeepSeek API。转写和成文任一项选 DeepSeek，都会显示共用的 API 密钥输入框。Windows 下密钥由当前用户的 DPAPI 加密保存，保存后即可使用。也支持服务进程环境变量 `DEEPSEEK_API_KEY`。成文通道接收字幕或转写文本，链接任务还会附上公开视频标题和简介。
 
-Agent 可运行 `node bin/cli.js video tags` 查看标签 ID，`node bin/cli.js video status` 查看进度，或用 `video link TAG TITLE URL [MODEL]`、`video file TAG TITLE PATH [MODEL]` 提交。命令末尾可加 `--provider deepseek`。
+Windows x64 可在模型设置里点击「下载本地转写模型」，安装缺少的 Python、yt-dlp、FFmpeg、FunASR、SenseVoiceSmall 和 FSMN-VAD。选用 DeepSeek 转写时，「安装音轨工具」仅补 FFmpeg 和 yt-dlp 等需要的工具。程序复用现有组件，将缺项安装到独立环境。有 D 盘时默认使用 `D:/ZIAN_Cache/ZIAN-Ideas/video-tools`，否则用项目数据目录。可用 `ZIAN_VIDEO_TOOLS_DIR` 指定安装目录，或用 `ZIAN_VIDEO_PYTHON`、`ZIAN_FFMPEG`、`ZIAN_ASR_MODELS` 指定已有组件。已有 CUDA 环境空闲显存至少 3 GiB 时使用 GPU，也可用 `ZIAN_ASR_DEVICE` 指定设备。
+
+Agent 可用 `node bin/cli.js video asr [local|deepseek]` 设置语音转写，用 `video model [codebuddy|deepseek [MODEL]]` 设置文章整理，用 `video tools` 检查组件或加 `install [media]` 安装，用 `video tags` 查看标签 ID，用 `video status` 查看进度。提交用 `video link TAG TITLE URL [MODEL]` 或 `video file TAG TITLE PATH [MODEL]`，末尾可加 `--provider deepseek`，显式参数仅覆盖该任务的成文通道。
 
 进入「想法」先看刊物。按彩色标签筛选，用标题、路径或摘要搜索，也可以按最近更新或标题排序。点开卡片即可在纸面上编辑。底部的「上一篇 / 下一篇」沿用打开时的列表顺序，保存不会打乱翻篇顺序。按 `Ctrl+\` 可返回刊物，重新扫描磁盘。
 
-- 按 `Ctrl+N` 新建笔记，按 `F2` 或从「⋯」重命名。长标题会自动折行，按回车保存文件名并进入正文。正文停止输入 360 毫秒后自动保存，失败时保留草稿，按 `Ctrl+S` 重试。「⋯」还可以定位文件、在 Obsidian 打开或移入 `.trash`。
+- 按 `Ctrl+N` 新建笔记，按 `F2` 或从「⋯」重命名。长标题会自动折行，按回车保存文件名并进入正文。正文停止输入 360 毫秒后自动保存，失败时保留草稿，按 `Ctrl+S` 重试。「⋯」还可以定位文件、在 Obsidian 打开或移入回收站。
+- 在「想法 → 回收站」查看已移入的笔记和文件夹。可以恢复、彻底删除单项，或清空列表。彻底删除前会确认要删除的项目。
 - 按 `Ctrl+E` 在实时预览、源码和阅读之间切换。实时预览里点哪一段就编辑哪一段。行首输入 `/` 选择命令，输入 `[[` 补全双链，点击待办框直接勾选。按 `Ctrl+K`、`Ctrl+P` 或 `Ctrl+O` 跨标签跳转，插入 Markdown 外链用 `Ctrl+Shift+K`。
 - 点「Aa」切换暖纸、清爽、夜读，选择宋体、文楷、黑体和 14–22px 字号。「大纲」可跳到章节或打开反向链接。
 - 每篇笔记只归属一个标签。点击页头标签或拖动卡片到标签即可移动 `.md` 文件。通过「管理标签」或右键标签可修改名称与颜色、打开目录、管理子文件夹、删除空标签，以及绑定、更改或解除 Obsidian 路径。绑定时合并两个目录中的笔记，同名异文另存，随后直接读写同一套文件。解绑保留本地副本。

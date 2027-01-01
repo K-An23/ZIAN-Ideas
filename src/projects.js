@@ -666,6 +666,26 @@ const SENSITIVE_PATTERNS = [
   /(^|[\\/])data[\\/].*\.(db|jsonl|log)$/i,
 ];
 
+const SECRET_CONTENT_PATTERNS = [
+  ['GitHub Token', /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/],
+  ['API Key', /\bsk-[A-Za-z0-9_-]{20,}\b/],
+  ['AWS Access Key', /\bAKIA[0-9A-Z]{16}\b/],
+  ['私钥内容', /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/],
+];
+const LOCAL_PATH_PATTERN = /\b[A-Za-z]:\\(?:Users\\[^\\\s"'`]+|Codex|ZIAN_KB|personel_projects)\b|[A-Za-z]:\/(?:Users\/[^\/\s"'`]+|Codex|ZIAN_KB|personel_projects)\b/i;
+const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/;
+const BINARY_EXT = /\.(?:png|jpe?g|gif|webp|bmp|ico|pdf|zip|tar|gz|7z|exe|dll|so|dylib|apk|mp3|mp4|mov|wav|woff2?|ttf|otf|pyc|class)$/i;
+
+function readTextSample(fullPath) {
+  try {
+    const st = fs.statSync(fullPath);
+    if (!st.isFile() || st.size === 0 || st.size > 2 * 1024 * 1024) return null;
+    const buf = fs.readFileSync(fullPath);
+    if (buf.includes(0)) return null; // skip binary
+    return buf.toString('utf8');
+  } catch { return null; }
+}
+
 function detectPrivacyRisks(dir, relFiles) {
   const warnings = [];
   for (const rel of relFiles) {
@@ -675,11 +695,51 @@ function detectPrivacyRisks(dir, relFiles) {
       continue;
     }
     try {
-      const st = fs.statSync(path.join(dir, clean));
+      const fullPath = path.join(dir, clean);
+      const st = fs.statSync(fullPath);
       if (st.isFile() && st.size > 45 * 1024 * 1024) {
         warnings.push(`大文件 (${(st.size / 1048576).toFixed(1)} MB): ${clean}`);
+        continue;
+      }
+      if (!BINARY_EXT.test(clean)) {
+        const text = readTextSample(fullPath);
+        if (text) {
+          const lines = text.split(/\r?\n/);
+          for (let i = 0; i < lines.length; i++) {
+            const hit = SECRET_CONTENT_PATTERNS.find(([, re]) => re.test(lines[i]));
+            if (hit) {
+              warnings.push(`疑似 ${hit[0]}（已脱敏，请勿直接提交）: ${clean}:${i + 1}`);
+              break;
+            }
+          }
+        }
       }
     } catch { /* ignore */ }
+    if (warnings.length >= 12) break;
+  }
+  return warnings;
+}
+
+function detectPortabilityWarnings(dir, relFiles) {
+  const warnings = [];
+  for (const rel of relFiles) {
+    const clean = rel.replace(/^["']|["']$/g, '');
+    if (BINARY_EXT.test(clean) || SENSITIVE_PATTERNS.some((re) => re.test(clean))) continue;
+    const text = readTextSample(path.join(dir, clean));
+    if (!text) continue;
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (LOCAL_PATH_PATTERN.test(line)) {
+        warnings.push(`本机绝对路径（建议改为相对路径或环境变量，勿直接忽略源码）: ${clean}:${i + 1}`);
+        break;
+      }
+      const mail = line.match(EMAIL_PATTERN);
+      if (mail && !/(?:example\.com|noreply\.github\.com|e\.com)/i.test(mail[0]) && !/user\.email/i.test(line)) {
+        warnings.push(`疑似邮箱地址（可按需核对）: ${clean}:${i + 1}`);
+        break;
+      }
+    }
     if (warnings.length >= 12) break;
   }
   return warnings;
@@ -719,7 +779,9 @@ function previewGitSync(projectId) {
     } catch { /* ignore */ }
   }
 
-  const privacyWarnings = detectPrivacyRisks(dir, changedFiles.map((x) => x.file));
+  const rels = changedFiles.map((x) => x.file);
+  const privacyWarnings = detectPrivacyRisks(dir, rels);
+  const portabilityWarnings = detectPortabilityWarnings(dir, rels);
   const remoteUrl = git.github || p.github || '';
   const suggestedRepo = path.basename(dir).replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || `project-${p.id}`;
   return {
@@ -745,6 +807,7 @@ function previewGitSync(projectId) {
     behindCount: behindCommits.length,
     behindCommits,
     privacyWarnings,
+    portabilityWarnings,
   };
 }
 

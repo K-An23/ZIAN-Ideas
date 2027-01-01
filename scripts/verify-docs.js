@@ -16,11 +16,17 @@ const bytes = (f) => (fs.existsSync(f) ? fs.statSync(f).size : -1);
 console.log('=== 各文件真实规模 ===');
 const FILES = [
   'src/xai.js', 'src/xai-zotero.js', 'scripts/test-xai.js',
+  'public/mobile-reader.js', 'src/mobile-projects.js',
+  'src/mobile.js', 'public/mobile.html', 'public/mobile.js', 'public/mobile.css',
+  'android/AndroidManifest.xml', 'android/MainActivity.java', 'android/Computer.java', 'android/build.ps1',
+  'android/Nutstore.java', 'android/MobileVideo.java', 'android/MobileAudio.java', 'android/offline.js', 'src/nutstore.js', 'bin/nutstore.ps1', '坚果云同步.cmd',
   'public/markdown.js', 'public/readme.css', 'scripts/test-project-readme.js',
   'src/phone-rss.js', 'src/inbox.js', 'public/inbox.js', 'public/inbox.css', 'scripts/test-inbox.js',
   'src/paper-library.js', 'src/paper-zotero.js', 'src/paper-guides.json', 'public/papers.html', 'scripts/test-paper-library.js',
   'src/projects.js', 'src/notes.js', 'src/feeds.js', 'src/network.js', 'src/watch.js', 'scripts/test-desk.js',
   'src/video-notes.js', 'src/video-transcribe.py',
+  'src/video-tools.js', 'src/video-python-install.ps1', 'src/video-models-install.py',
+  'src/video-secrets.js',
   'src/desk.js', 'src/recommend.js', 'src/idea_embed.py', 'public/desk.js', 'public/desk.html', 'bin/cli.js', 'bin/notice.ps1',
   'src/server.js', 'src/store.js', 'src/extract.js', 'src/executor.js',
   'src/bus.js', 'src/artifacts.js', 'src/config.js', 'src/engine.js',

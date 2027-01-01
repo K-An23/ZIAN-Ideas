@@ -291,9 +291,38 @@ const wait=async()=>{
     assert(!fs.existsSync(path.join(extObsDir,'Obsidian原有笔记.md')));
     assert(fs.readFileSync(moved.filepath,'utf8').includes('- 待开发构思'));
 
-    // 删除移入 .trash 回收站校验
+    // 回收站识别旧文件，恢复原目录，并且只彻底删除经确认的项目。
     const delRes=await desk.save({action:'noteDelete',tagId:devTag.id,relPath:moved.relPath});
     assert(fs.existsSync(delRes.trashedTo));
+    const trashFixture=(await desk.save({
+      action:'noteCreate',tagId:projTag.id,folder:'核心模块',title:'嵌套回收示例',body:'trash test fixture'
+    })).note;
+    await desk.save({action:'noteDelete',tagId:projTag.id,relPath:trashFixture.relPath});
+    const legacyFile=path.join(extObsDir,'.trash','旧回收站笔记.md');
+    fs.writeFileSync(legacyFile,'legacy note','utf8');
+    const {trash}=await desk.save({action:'noteTrashList'});
+    const nested=trash.find(item=>item.name==='嵌套回收示例');
+    const legacy=trash.find(item=>item.name==='旧回收站笔记');
+    assert.equal(nested.originalFolder,'核心模块');
+    assert.equal(nested.tagName,'项目构思');
+    assert(nested.deletedAt>0);
+    assert.equal(legacy.deletedAt,null);
+    assert(!('file' in nested));
+    assert(!('relPath' in nested));
+    const activeFile=path.join(extObsDir,'核心模块','嵌套回收示例.md');
+    fs.writeFileSync(activeFile,'active version','utf8');
+    const restored=await desk.save({action:'noteTrashRestore',id:nested.id});
+    assert.equal(restored.restored.name,'嵌套回收示例 (恢复 2).md');
+    assert.equal(fs.readFileSync(activeFile,'utf8'),'active version');
+    assert(fs.existsSync(path.join(path.dirname(activeFile),restored.restored.name)));
+    await assert.rejects(()=>desk.save({action:'noteTrashPurge',ids:[legacy.id]}),/确认/);
+    await assert.rejects(()=>desk.save({action:'noteTrashPurge',ids:[legacy.id,'stale'],confirmed:true}),/内容已变化/);
+    assert(fs.existsSync(legacyFile));
+    const purged=await desk.save({action:'noteTrashPurge',ids:[legacy.id],confirmed:true});
+    assert.equal(purged.removed,1);
+    assert(!fs.existsSync(legacyFile));
+    assert(fs.existsSync(delRes.trashedTo));
+    assert(fs.existsSync(activeFile));
   }
 
   // 无文件树刊物与单篇编辑。事件驱动真实 desk.save，所有文件和 SQLite 都在临时目录。
@@ -363,13 +392,22 @@ const wait=async()=>{
     const newNoteDialog=mkNode('dialog');
     const newNoteForm=mkNode('form');
     newNoteDialog.querySelector=() => newNoteForm;
-    newNoteForm.reset=() => {};
+    newNoteForm.reset=() => { els.get('new-note-link').value=''; };
     els.set('new-note-dialog',newNoteDialog);
-    for(const name of ['title','tag','kind','link','file','notice','submit','cancel','provider','model-id','model-info','model','folder','link-field','file-field']){
+    for(const name of ['title','tag','link','file','notice','submit','cancel','folder','drop','drop-text','remove-file',
+      'component-tools','install-video','video-tools']){
       els.set('new-note-'+name,mkNode('div'));
     }
-    els.get('new-note-kind').value='blank';
-    els.get('new-note-provider').value='codebuddy';
+    const settingsDialog=mkNode('dialog');
+    const settingsForm=mkNode('form');
+    settingsDialog.querySelector=() => settingsForm;
+    els.set('video-settings-dialog',settingsDialog);
+    for(const name of ['provider','codebuddy','deepseek','codebuddy-field','deepseek-field','key','notice','save','cancel',
+      'transcription','transcription-info','install','tools-status','key-field','secret']){
+      els.set('video-settings-'+name,mkNode('div'));
+    }
+    const videoRequests=[];
+    const toolRequests=[];
     const ctx={
       window:{ZianMarkdown:g.ZianMarkdown,innerWidth:1440,innerHeight:900,addEventListener(){}},
       ZianMarkdown:g.ZianMarkdown,
@@ -377,7 +415,20 @@ const wait=async()=>{
       location:{hash:'#ideas'},
       document:{hidden:false,body:bodyNode,getElementById:id=>els.get(id)||walk(els.get('view')).find(n=>n.id===id)||null,createElement:mkNode,createElementNS:(_,tag)=>mkNode(tag),createTextNode:s=>({text:s}),querySelector:()=>null,addEventListener(name,fn){events[name]=fn;}},
       fetch:async(u,opts)=>{
-        if(u==='/api/video-notes')return {ok:true,status:200,json:async()=>({jobs:[]})};
+        if(u==='/api/video-tools'){
+          if(opts?.body)toolRequests.push(JSON.parse(opts.body));
+          return {ok:true,json:async()=>({ready:true,canTranscribe:true,canExtractAudio:true,canDownload:true})};
+        }
+        if(u==='/api/video-settings'){
+          const video=require('../src/video-notes');
+          return {ok:true,json:async()=>({
+            ...video.modelSettings(opts?.body ? JSON.parse(opts.body) : undefined), hasDeepSeekKey:false,
+          })};
+        }
+        if(u.startsWith('/api/video-notes')){
+          if(opts?.method==='POST')videoRequests.push({url:u,body:opts.body});
+          return {ok:true,status:200,json:async()=>({jobs:[]})};
+        }
         if(opts?.method==='POST'){
           const b=JSON.parse(opts.body||'{}');
           requests.push(b);
@@ -393,7 +444,7 @@ const wait=async()=>{
       requestAnimationFrame:fn=>{fn();return 1;},cancelAnimationFrame:()=>{},
       setTimeout:(fn,ms)=>ms>1000?null:setTimeout(fn,ms),clearTimeout,
       setInterval:()=>({unref(){}}),clearInterval:()=>{},queueMicrotask,confirm:()=>true,prompt:()=>'子目录测试',
-      FormData:function(){return [];},URL,Date,Math,Set,Map,Error,Number,String,Boolean,Object,Array,JSON,Promise,encodeURIComponent,
+      FormData:function(){return [];},URL,URLSearchParams,Date,Math,Set,Map,Error,Number,String,Boolean,Object,Array,JSON,Promise,encodeURIComponent,
     };
     ctx.globalThis=ctx;
     const script = fs.readFileSync(path.join(__dirname, '..', 'public', 'desk.js'), 'utf8');
@@ -465,6 +516,56 @@ const wait=async()=>{
     els.get('new-note-cancel').onclick();
     assert(!newNoteDialog.open);
     assert(!requests.some(request=>request.action==='noteCreate'));
+    await click(find('模型设置'));
+    assert(settingsDialog.open);
+    assert.equal(els.get('video-settings-provider').value,'codebuddy');
+    const transcription=els.get('video-settings-transcription');
+    assert.equal(transcription.value,'local');
+    assert(els.get('video-settings-key-field').hidden);
+    assert.equal(els.get('video-settings-install').textContent,'下载本地转写模型');
+    transcription.value='deepseek';
+    transcription.onchange();
+    assert.equal(els.get('video-settings-install').textContent,'安装音轨工具');
+    assert(!els.get('video-settings-key-field').hidden);
+    assert.equal(els.get('video-settings-provider').value,'codebuddy');
+    await els.get('video-settings-install').onclick();
+    assert.equal(toolRequests[0].profile,'media');
+    els.get('video-settings-provider').value='deepseek';
+    els.get('video-settings-provider').onchange();
+    assert(!els.get('video-settings-deepseek-field').hidden);
+    els.get('video-settings-deepseek').value='deepseek-v4-pro';
+    await settingsForm.onsubmit({preventDefault(){}});
+    assert.equal(require('../src/video-notes').modelSettings().deepseekModel,'deepseek-v4-pro');
+    assert.equal(require('../src/video-notes').modelSettings().transcriptionProvider,'deepseek');
+    assert(!settingsDialog.open);
+    await click(find('＋ 新建笔记'));
+    const localVideo={name:'测试.mp4',size:100};
+    const urlInput=els.get('new-note-link');
+    assert.equal(els.get('new-note-submit').textContent,'创建笔记');
+    els.get('new-note-drop').ondrop({preventDefault(){},dataTransfer:{files:[localVideo]}});
+    assert.equal(els.get('new-note-drop-text').textContent,localVideo.name);
+    assert.equal(els.get('new-note-submit').textContent,'开始整理');
+    els.get('new-note-title').value='视频笔记验收';
+    urlInput.value='https://www.bilibili.com/video/BV1b2UezSEBR/?p=2';
+    await newNoteForm.onsubmit({preventDefault(){}});
+    assert.match(els.get('new-note-notice').textContent,/保留.*一项/);
+    assert.equal(videoRequests.length,0);
+    els.get('new-note-remove-file').onclick();
+    await newNoteForm.onsubmit({preventDefault(){}});
+    const linkTask=JSON.parse(videoRequests[0].body);
+    assert.equal(linkTask.link,urlInput.value);
+    assert.equal(linkTask.tagId,tag.id);
+    assert(!('provider' in linkTask) && !('model' in linkTask));
+    await click(find('＋ 新建笔记'));
+    els.get('new-note-title').value='文件笔记验收';
+    els.get('new-note-drop').ondrop({preventDefault(){},dataTransfer:{files:[localVideo]}});
+    await newNoteForm.onsubmit({preventDefault(){}});
+    assert.match(els.get('new-note-notice').textContent,/填写 DeepSeek API 密钥/);
+    assert.equal(videoRequests.length,1);
+    require('../src/video-notes').modelSettings({transcriptionProvider:'local'});
+    await newNoteForm.onsubmit({preventDefault(){}});
+    assert.equal(videoRequests[1].body,localVideo);
+    assert.equal(new URL(videoRequests[1].url,'http://localhost').searchParams.get('file'),localVideo.name);
     await click(find('标题'));
     const titles = byClass('obs-digest-title').map(text);
     assert.deepEqual(titles, [...titles].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true })));
@@ -628,7 +729,10 @@ const wait=async()=>{
     await click(find('⋯'));
     for (const name of ['重命名', 'Obsidian', '资源管理器', '移动到文件夹']) menu(name);
     const deleted = current().filepath;
-    await click(menu('移入 .trash'));
+    const deleting = click(menu('移入回收站'));
+    await pause();
+    els.get('confirm-ok')?.onclick?.();
+    await deleting;
     assert(!fs.existsSync(deleted));
     assert.equal(requests.at(-1).action, 'noteDelete');
     assert(cards().length);

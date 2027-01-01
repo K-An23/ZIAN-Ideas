@@ -193,10 +193,36 @@ function scheduleRestart() {
 
 /* --------------------------------- routes -------------------------------- */
 
+const mobile = require('./mobile')({ readBody, json, error, serveStatic, handleApi });
+
 async function handleApi(req, res, url) {
   const p = url.pathname;
   const method = req.method;
 
+  if (p === '/api/github-sync') {
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) return error(res, 403, '仅限电脑本机操作');
+    try {
+      const sync = require('./github-sync');
+      if (method === 'GET') return json(res, 200, sync.status());
+      if (method === 'POST' && req.headers['content-type'] === 'application/json') {
+        const input = await readBody(req);
+        if (input.action !== 'sync') return error(res, 400, '未知操作');
+        return json(res, 200, await sync.sync());
+      }
+      return error(res, 405, '不支持的请求');
+    } catch (err) { return error(res, 400, err.message); }
+  }
+
+  if (p === '/api/mobile') {
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) return error(res, 403, '仅限电脑本机操作');
+    if (method === 'GET') return json(res, 200, mobile.status());
+    if (method !== 'POST' || req.headers['content-type'] !== 'application/json') return error(res, 400, '请使用 JSON');
+    try {
+      return json(res, 200, await mobile.control(await readBody(req)));
+    } catch (err) {
+      return error(res, 400, err.message);
+    }
+  }
   if (p === '/api/jobs/run') return error(res,410,'想法仅记录，自动探究已停用');
   const match = p.match(/^\/api\/projects\/([1-9]\d*)\/(readme|readme-asset)$/);
   if (match) {
@@ -248,6 +274,27 @@ async function handleApi(req, res, url) {
       return json(res,200,{changed:inbox.mark(body)});
     } catch (err) { return error(res,400,err.message); }
   }
+  if (p === '/api/video-settings') {
+    const video = require('./video-notes');
+    if (method === 'GET') return json(res, 200, video.modelSettings());
+    if (method !== 'POST') return error(res, 405, '方法不支持');
+    if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+      return error(res, 415, '需要 JSON 请求');
+    }
+    try { return json(res, 200, video.modelSettings(await readBody(req))); }
+    catch (err) { return error(res, 400, err.message); }
+  }
+  if (p === '/api/video-tools') {
+    const tools = require('./video-tools');
+    if (method === 'GET') return json(res, 200, await tools.status(url.searchParams.has('check')));
+    if (method !== 'POST') return error(res, 405, '方法不支持');
+    if (req.headers['content-type'] !== 'application/json') return error(res, 415, '需要 JSON 请求');
+    const body = await readBody(req);
+    if (body?.action !== 'install') return error(res, 400, '未知操作');
+    const profile = body.profile ?? 'local';
+    if (!['local', 'media'].includes(profile)) return error(res, 400, '未知安装类型');
+    return json(res, 202, tools.start(profile));
+  }
   if (p === '/api/video-notes') {
     const video = require('./video-notes');
     if (method === 'GET') return json(res, 200, { jobs: video.status() });
@@ -273,6 +320,7 @@ async function handleApi(req, res, url) {
         'pickFolder', 'inspectFolder', 'gitPreview', 'obsidianScan', 'githubTest', 'open', 'openObsidianFile',
         'noteTree', 'noteRead', 'noteSave', 'noteCreate', 'noteCreateFolder', 'noteRename', 'noteMove',
         'noteDelete', 'noteTagSave', 'noteTagDelete', 'noteTagBind', 'openNotePath',
+        'noteTrashList', 'noteTrashRestore', 'noteTrashPurge',
       ]);
       const nextState = readOnlyActions.has(body?.action) ? undefined : desk.state();
       return json(res,200,{ok:true,...extra,...(nextState ? {deskState: nextState} : {})});

@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f4f6f0">
+  <title>ZIAN Ideas</title>
+  <link rel="stylesheet" href="/mobile.css">
+  <script defer src="/markdown.js"></script>
+  <script defer src="/mobile-reader.js"></script>
+  <script defer src="/mobile.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-note" viewBox="0 0 24 24"><rect x="5" y="3" width="15" height="18" rx="3"/><path d="M3 8h4M3 16h4M10 9h6m-6 4h4"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2 7a3 3 0 0 1 3-3h4l3 3h7a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3zM2 11h20"/></symbol>
+    <symbol id="i-write" viewBox="0 0 24 24"><path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M9 15l1-4 8-8a2.1 2.1 0 0 1 3 3l-8 8-4 1ZM16 5l3 3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M6 18a4.5 4.5 0 0 1-.7-8.94A7 7 0 0 1 18.9 10a4 4 0 1 1-.4 8H17M12 21V11m-3.5 3.5L12 11l3.5 3.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 10a9 9 0 0 1 16-4l2 3m0-6v6h-6M21 14a9 9 0 0 1-16 4l-2-3m0 6v-6h6"/></symbol>
+    <symbol id="i-tune" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h1m-1 6h1m-1 6h1"/></symbol>
+    <symbol id="i-task" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7 12 3 3 7-7"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="m9 15 6-6m-5-2 3-3a5 5 0 0 1 7 7l-3 3m-3 3-3 3a5 5 0 0 1-7-7l3-3"/></symbol>
+    <symbol id="i-quote" viewBox="0 0 24 24"><path d="M5 17h4l2-4V7H5v6h4m6 4h4l2-4V7h-6v6h4"/></symbol>
+  </svg>
+  <main>
+    <p id="message" role="status"></p>
+    <button id="retry" hidden>重新连接</button>
+    <form id="pair" hidden>
+      <h1>连接电脑</h1>
+      <p>在电脑的「项目 → 手机访问」查看配对码。</p>
+      <input id="code" aria-label="配对码" placeholder="8 位配对码" inputmode="numeric" autocomplete="one-time-code" maxlength="8" pattern="[0-9]{8}" required>
+      <button class="primary">连接</button>
+      <button type="button" class="localMode" hidden>返回离线工作台</button>
+    </form>
+    <section id="shelf" hidden>
+      <header class="row">
+        <h1 id="heading"></h1><small id="count"></small>
+        <button id="cloud" class="icon push" aria-label="GitHub 同步" hidden><svg><use href="#i-cloud"/></svg></button>
+        <button id="refresh" class="icon push" aria-label="刷新列表"><svg><use href="#i-refresh"/></svg></button>
+        <button id="settings" class="icon" aria-label="偏好与连接"><svg><use href="#i-tune"/></svg></button>
+      </header>
+      <button id="draft" class="tint" hidden>继续上次编辑</button>
+      <label id="finder" class="row"><svg><use href="#i-search"/></svg><input type="search" id="search" aria-label="搜索" enterkeyhint="search"></label>
+      <div class="tagBar"><div id="tags"></div><button id="organize" aria-label="排序与管理" class="icon"><svg><use href="#i-list"/></svg></button></div>
+      <div id="cards"></div>
+      <section id="empty" hidden>
+        <div class="notebook" aria-hidden="true"><div><svg><use href="#i-write"/></svg></div></div>
+        <h2 id="emptyTitle"></h2>
+        <button id="emptyAction" class="primary"></button>
+        <button id="emptyCloud" hidden>从 GitHub 同步</button>
+      </section>
+      <footer>
+        <nav aria-label="工作台">
+          <button id="ideas"><svg><use href="#i-note"/></svg>想法</button>
+          <button id="projects"><svg><use href="#i-folder"/></svg>项目</button>
+        </nav>
+        <button id="create" class="primary" aria-label="新建笔记"><svg><use href="#i-write"/></svg></button>
+      </footer>
+    </section>
+    <section id="reader" hidden>
+      <div class="row bar" id="readerBar">
+        <button id="back"><svg><use href="#i-back"/></svg><span id="backLabel">返回</span></button>
+      </div>
+      <h1 id="title"></h1>
+      <div id="meta"></div>
+      <section id="projectPanel" hidden></section>
+      <article id="content"></article>
+      <div id="pager" class="row" hidden>
+        <button id="previous">上一篇</button><small id="position"></small><button id="next">下一篇</button>
+      </div>
+      <div id="selectionBar" class="row" hidden role="toolbar" aria-label="摘录操作">
+        <button type="button" data-mark="mark">高亮</button>
+        <button type="button" data-mark="underline">下划线</button>
+        <button type="button" data-mark="comment">写批注</button>
+      </div>
+      <div id="readerDock" class="row" role="toolbar" aria-label="阅读工具栏">
+        <button type="button" id="dockOutline"><svg><use href="#i-list"/></svg><span>目录</span></button>
+        <button type="button" id="dockQuotes"><svg><use href="#i-quote"/></svg><span>摘录</span></button>
+        <button type="button" id="dockType"><span class="aa-glyph">Aa</span><span>排版</span></button>
+        <button type="button" id="dockEdit"><svg><use href="#i-write"/></svg><span>编辑</span></button>
+      </div>
+    </section>
+    <form id="editor" hidden>
+      <div class="row bar">
+        <button type="button" id="cancel" class="icon" aria-label="取消编辑"><svg><use href="#i-close"/></svg></button>
+        <select id="tag" aria-label="标签"></select>
+        <button type="button" id="preview" class="push">预览</button>
+        <button class="primary" id="save">保存</button>
+      </div>
+      <input id="name" placeholder="标题" aria-label="笔记标题" enterkeyhint="next" maxlength="96" required>
+      <textarea id="body" placeholder="写下你的想法…" aria-label="笔记正文"></textarea>
+      <article id="rendered" hidden></article>
+      <div id="format" class="row" role="toolbar" aria-label="Markdown 格式">
+        <button type="button" data-format="heading" aria-label="标题">H₂</button>
+        <button type="button" data-format="bold" aria-label="粗体"><b>B</b></button>
+        <button type="button" data-format="list" aria-label="列表"><svg><use href="#i-list"/></svg></button>
+        <button type="button" data-format="task" aria-label="待办"><svg><use href="#i-task"/></svg></button>
+        <button type="button" data-format="wiki" aria-label="双链">[[ ]]</button>
+        <button type="button" data-format="mark">高亮</button>
+        <button type="button" data-format="comment">批注</button>
+        <button type="button" data-format="underline" aria-label="下划线"><u>U</u></button>
+        <button type="button" data-format="link" aria-label="链接"><svg><use href="#i-link"/></svg></button>
+        <button type="button" data-format="code" aria-label="代码">&lt;/&gt;</button>
+      </div>
+    </form>
+  </main>
+  <dialog id="sheet" aria-labelledby="sheetTitle">
+    <div id="sheetHead" class="row"><h2 id="sheetTitle"></h2><button class="push icon" id="close" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div>
+    <form id="syncPanel" hidden>
+      <p id="syncStatus"></p>
+      <p>私有仓库 K-An23/ZIAN-Ideas-Sync</p>
+      <label>GitHub 令牌<input type="password" id="appPassword" autocomplete="off" placeholder="输入令牌"></label>
+      <label class="row"><input type="checkbox" id="rememberGithub">在手机加密保存令牌</label>
+      <button type="button" id="forgetGithub" hidden>删除已保存的令牌</button>
+      <p id="syncHint">首次同步请先在电脑顶部「GitHub 同步」执行一次同步。</p>
+      <button id="syncNow" class="primary">立即同步</button>
+    </form>
+    <div id="prefs" hidden>
+      <label id="touchRow" class="row">触感反馈<input class="push" type="checkbox" id="touch"></label>
+      <form id="lan" hidden>
+        <label>局域网直连<input id="address" placeholder="电脑 IP 或完整地址" required inputmode="url" autocomplete="off"></label>
+        <p>同一可信 Wi-Fi 下，在电脑「项目 → 手机访问」查看地址。直连时编辑会写入电脑。</p>
+        <button class="tint">连接电脑</button>
+      </form>
+      <button type="button" class="localMode tint" hidden>返回离线工作台</button>
+      <small>ZIAN Ideas · v0.8.0</small>
+    </div>
+    <div id="sizes" hidden>
+      <div class="row"><button id="smaller">A−</button><output id="fontSize"></output><button id="larger">A+</button></div>
+      <div class="row" id="paper"><button>暖纸</button><button>清爽</button><button>夜读</button></div>
+      <div class="row" id="font"><button>黑体</button><button>宋体</button><button>楷体</button></div>
+      <div class="row" id="ink"><button>默认</button><button>墨黑</button><button>深绿</button><button>暖褐</button></div>
+      <p id="sample">读到有启发的段落时，随手记下一个问题，也许就是下一篇文章的起点。</p>
+      <button id="resetType">恢复默认排版</button>
+    </div>
+    <div id="contents" hidden></div>
+    <form id="quoteForm" hidden>
+      <p id="quotePreview"></p>
+      <label>批注内容<textarea id="quoteNote" rows="3" placeholder="写下你的想法或批注…"></textarea></label>
+      <button class="primary">保存摘录与批注</button>
+    </form>
+    <div id="orderPanel" hidden>
+      <div class="row"><button id="recent">最近更新</button><button id="alphabetic">按标题</button></div>
+      <div id="folders"></div>
+      <form id="newTag" hidden>
+        <label>新建标签<input id="tagName" placeholder="标签名称" maxlength="40" required></label>
+        <div class="row">
+          <select id="tagColor" aria-label="标签颜色">
+            <option value="green">森林绿</option><option value="blue">湖青蓝</option>
+            <option value="indigo">靛青蓝</option><option value="amber">暖琥珀</option>
+            <option value="plum">烟粉紫</option><option value="teal">松石青</option>
+            <option value="coral">陶土红</option><option value="olive">橄榄绿</option>
+          </select>
+          <button>创建并选中</button>
+        </div>
+      </form>
+      <button id="videos" hidden>视频笔记</button>
+    </div>
+    <div id="videoPanel" hidden>
+      <form id="videoForm">
+        <input id="videoTitle" placeholder="笔记标题" maxlength="96" required>
+        <select id="videoTag" aria-label="标签"></select>
+        <input id="videoLink" type="url" placeholder="B 站公开视频链接" required>
+        <div id="mobileVideoFields" hidden>
+          <label>DeepSeek API 密钥<input id="videoKey" type="password" autocomplete="off" placeholder="sk-…" ></label>
+          <label>字幕或文字稿（获取字幕失败时可粘贴）<textarea id="videoTranscript" rows="4" placeholder="可留空，优先获取视频字幕"></textarea></label>
+          <p>无字幕时自动读取音频并发送至 DeepSeek 转写，可能产生流量和 API 费用。密钥只在当前页面使用。</p>
+        </div>
+        <p id="videoModel"></p><button class="primary">提交给电脑整理</button>
+      </form>
+      <button id="videoRefresh">刷新视频记录</button>
+      <div id="jobs"></div>
+    </div>
+    <p id="sheetMessage" role="status"></p>
+  </dialog>
+</body>
+</html>
